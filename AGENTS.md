@@ -61,3 +61,17 @@
 - 对象存储只用于本地，bucket 一律私有，禁止匿名读写，禁止 public policy。
 - Langfuse、LiteLLM、RAGFlow、FunASR、Docling/PaddleOCR 均**未接通**。
 - MinIO 已停止维护，禁止再引入 minio/minio 镜像或 AIStor 订阅版本。
+
+## 9. Prompt 双样本守卫（第六阶段起，强制）
+
+- 任何 Prompt 或 `semantic_version` 改动，必须同时跑两份脱敏样本：
+  - 校准样本：`apps/api/tests/fixtures/calibration_chenhai_20261219.txt`
+  - 冒烟样本：`apps/api/tests/fixtures/desensitized_interview.txt`
+  两个样本都通过，才允许提交。
+- 「通过」判定：至少产出 1 张证据卡；每条 `quote` 在原文中逐字命中；不得出现推测卡
+  （含「推测/假设/可能/也许/访谈人判断」等表述的引用）。任一不满足即失败，禁止提交。
+- 执行方式：在 `apps/api` 下运行 `.venv\Scripts\python.exe scripts\prompt_guard.py`，
+  退出码 0 才算通过；纯逻辑回归用 `pytest tests/test_prompt_guard.py`（不调用真实模型）。
+- 不得通过删除样本、放宽校验、跳过门禁来「让守卫变绿」。
+- 为验证守卫有效而故意破坏规则时，必须在提交前恢复原规则，禁止把破坏版本提交。
+- 公有云只跑脱敏样本；不发送客户机密、个人信息、未授权案例。

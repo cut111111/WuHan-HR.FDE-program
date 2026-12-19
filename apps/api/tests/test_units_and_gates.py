@@ -86,8 +86,8 @@ def test_a1_creates_cards_and_drops_hallucinated_quote(
     assert body["draft_artifact_id"]
     assert len(body["evidence_refs"]) == 1
     assert any(f["code"] == "dropped_quote_not_found" for f in body["flags"])
-    # 运行参数与质量指标落库
-    assert body["reasoning_effort"] == "low"
+    # 运行参数与质量指标落库（A1 默认档位经第六阶段校准由 low 升为 medium）
+    assert body["reasoning_effort"] == "medium"
     assert body["max_completion_tokens"] == 8000
     assert body["quote_hit_rate"] == 0.5
     assert body["dropped_quote_count"] == 1

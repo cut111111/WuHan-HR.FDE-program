@@ -1,4 +1,4 @@
-"""A1/A3/A7 单元与导出闸门测试。
+﻿"""A1/A3/A7 单元与导出闸门测试。
 
 模型路径用假 LLM 传输层（monkeypatch）验证解析与校验逻辑，
 不产生任何"看似真实"的示例结论；断言只针对结构与门禁行为。
@@ -42,13 +42,13 @@ def _upload_txt(client: TestClient, headers: dict, enterprise_id: str, text: str
 
 
 def test_a1_creates_cards_and_drops_hallucinated_quote(
-    client: TestClient, llm_on, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, llm_on, drain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     consultant = login(client, "consultant")
     ent = _make_enterprise(client, consultant)
     file_id = _upload_txt(client, consultant, ent, SOURCE_TEXT)
 
-    def fake_complete(self, system: str, user: str):  # noqa: ANN001
+    def fake_complete(self, system: str, user: str, **kwargs):  # noqa: ANN001
         return (
             {
                 "cards": [
@@ -80,11 +80,17 @@ def test_a1_creates_cards_and_drops_hallucinated_quote(
         headers=consultant,
     )
     assert run.status_code == 201, run.text
-    body = run.json()
+    drain()
+    body = client.get(f"/agent-runs/{run.json()['id']}", headers=consultant).json()
     assert body["status"] == "succeeded"
     assert body["draft_artifact_id"]
     assert len(body["evidence_refs"]) == 1
     assert any(f["code"] == "dropped_quote_not_found" for f in body["flags"])
+    # 运行参数与质量指标落库
+    assert body["reasoning_effort"] == "low"
+    assert body["max_completion_tokens"] == 8000
+    assert body["quote_hit_rate"] == 0.5
+    assert body["dropped_quote_count"] == 1
 
     cards = client.get(f"/evidence-cards?enterprise_id={ent}", headers=consultant).json()
     assert len(cards) == 1
@@ -95,7 +101,7 @@ def test_a1_creates_cards_and_drops_hallucinated_quote(
 
 
 def test_a3_requires_evidence_and_marks_pending(
-    client: TestClient, llm_on, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, llm_on, drain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     consultant = login(client, "consultant")
     reviewer = login(client, "reviewer")
@@ -116,7 +122,7 @@ def test_a3_requires_evidence_and_marks_pending(
     client.post(f"/evidence-cards/{card['id']}/submit", json={}, headers=consultant)
     client.post(f"/evidence-cards/{card['id']}/approve", json={}, headers=reviewer)
 
-    def fake_complete(self, system: str, user: str):  # noqa: ANN001
+    def fake_complete(self, system: str, user: str, **kwargs):  # noqa: ANN001
         return (
             {
                 "summary": [
@@ -139,9 +145,12 @@ def test_a3_requires_evidence_and_marks_pending(
 
     monkeypatch.setattr(LLMClient, "complete_json", fake_complete)
 
-    run = client.post(
+    queued = client.post(
         "/agent-runs", json={"enterprise_id": ent, "unit": "A3"}, headers=consultant
     ).json()
+    assert queued["status"] == "queued"
+    drain()
+    run = client.get(f"/agent-runs/{queued['id']}", headers=consultant).json()
     assert run["status"] == "succeeded"
     assert card["id"] in run["evidence_refs"]
     assert any(f["code"] == "has_pending_evidence" for f in run["flags"])
@@ -151,18 +160,18 @@ def test_a3_requires_evidence_and_marks_pending(
     assert "待补证据" in art["version"]["content_md"]
 
 
-def test_a3_without_evidence_fails(client: TestClient, llm_on) -> None:
+def test_a3_without_evidence_fails(client: TestClient, llm_on, drain) -> None:
     consultant = login(client, "consultant")
     ent = _make_enterprise(client, consultant, "空证据企业")
-    run = client.post(
-        "/agent-runs", json={"enterprise_id": ent, "unit": "A3"}, headers=consultant
-    ).json()
+    client.post("/agent-runs", json={"enterprise_id": ent, "unit": "A3"}, headers=consultant)
+    drain()
+    run = client.get(f"/agent-runs?enterprise_id={ent}", headers=consultant).json()[0]
     assert run["status"] == "failed"
     assert run["error"].startswith("input_invalid")
 
 
 def test_a7_numbers_without_baseline_are_cleared(
-    client: TestClient, llm_on, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, llm_on, drain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     consultant = login(client, "consultant")
     reviewer = login(client, "reviewer")
@@ -183,7 +192,7 @@ def test_a7_numbers_without_baseline_are_cleared(
     client.post(f"/evidence-cards/{card['id']}/submit", json={}, headers=consultant)
     client.post(f"/evidence-cards/{card['id']}/approve", json={}, headers=reviewer)
 
-    def fake_complete(self, system: str, user: str):  # noqa: ANN001
+    def fake_complete(self, system: str, user: str, **kwargs):  # noqa: ANN001
         return (
             {
                 "title": "招聘审批提效",
@@ -204,9 +213,12 @@ def test_a7_numbers_without_baseline_are_cleared(
 
     monkeypatch.setattr(LLMClient, "complete_json", fake_complete)
 
-    run = client.post(
+    queued = client.post(
         "/agent-runs", json={"enterprise_id": ent, "unit": "A7"}, headers=consultant
     ).json()
+    assert queued["status"] == "queued"
+    drain()
+    run = client.get(f"/agent-runs/{queued['id']}", headers=consultant).json()
     assert run["status"] == "succeeded"
     codes = {f["code"] for f in run["flags"]}
     assert "missing_baseline_source" in codes
@@ -215,6 +227,92 @@ def test_a7_numbers_without_baseline_are_cleared(
 
     art = client.get(f"/artifacts/{run['draft_artifact_id']}", headers=consultant).json()
     assert "1.1" not in art["version"]["content_md"].split("改造后")[1].split("\n")[0]
+
+
+def test_a7_effort_and_budget_are_per_unit(
+    client: TestClient, llm_on, drain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    consultant = login(client, "consultant")
+    reviewer = login(client, "reviewer")
+    ent = _make_enterprise(client, consultant, "参数企业")
+    file_id = _upload_txt(client, consultant, ent, SOURCE_TEXT)
+    card = client.post(
+        "/evidence-cards",
+        json={
+            "enterprise_id": ent,
+            "conclusion": "审批2.5天",
+            "quote": "招聘审批平均要等2.5个工作日",
+            "evidence_refs": [file_id],
+            "authorization_status": "internal_only",
+        },
+        headers=consultant,
+    ).json()
+    client.post(f"/evidence-cards/{card['id']}/submit", json={}, headers=consultant)
+    client.post(f"/evidence-cards/{card['id']}/approve", json={}, headers=reviewer)
+
+    seen: dict = {}
+
+    def fake_complete(self, system: str, user: str, **kwargs):  # noqa: ANN001
+        seen.update(kwargs)
+        return (
+            {"title": "参数校验", "evidence_refs": [card["id"]]},
+            {
+                "model": "test-model",
+                "reasoning_effort": kwargs["effort"],
+                "finish_reason": "stop",
+                "usage": {
+                    "input_tokens": 100,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 50,
+                    "total_tokens": 150,
+                },
+                "duration_ms": 1200,
+                "parse_retries": 0,
+                "max_completion_tokens": kwargs["max_completion_tokens"],
+                "cost": {"amount": 0.0003, "estimated": True, "note": "估算，以账单为准"},
+            },
+        )
+
+    monkeypatch.setattr(LLMClient, "complete_json", fake_complete)
+    queued = client.post("/agent-runs", json={"enterprise_id": ent, "unit": "A7"}, headers=consultant).json()
+    drain()
+    run = client.get(f"/agent-runs/{queued['id']}", headers=consultant).json()
+
+    assert seen == {"effort": "medium", "max_completion_tokens": 12000}
+    assert run["reasoning_effort"] == "medium"
+    assert run["max_completion_tokens"] == 12000
+    assert run["finish_reason"] == "stop"
+    assert run["usage"]["output_tokens"] == 50
+    assert run["duration_ms"] == 1200
+    assert run["cost"]["cost"]["note"] == "估算，以账单为准"
+
+
+def test_a1_truncated_output_fails_without_artifact(
+    client: TestClient, llm_on, drain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.llm import LLMError
+
+    consultant = login(client, "consultant")
+    ent = _make_enterprise(client, consultant, "截断企业")
+    file_id = _upload_txt(client, consultant, ent, SOURCE_TEXT)
+
+    def fake_complete(self, system: str, user: str, **kwargs):  # noqa: ANN001
+        raise LLMError("output_truncated：输出超过上限", code="output_truncated")
+
+    monkeypatch.setattr(LLMClient, "complete_json", fake_complete)
+    queued = client.post(
+        "/agent-runs", json={"enterprise_id": ent, "unit": "A1", "input_refs": [file_id]},
+        headers=consultant,
+    ).json()
+    drain()
+    run = client.get(f"/agent-runs/{queued['id']}", headers=consultant).json()
+    assert run["status"] == "failed"
+    assert "output_truncated" in run["error"]
+    assert run["draft_artifact_id"] is None
+    codes = {f["code"] for f in run["flags"]}
+    assert "output_truncated" in codes
+    # 未生成任何工件
+    assert client.get(f"/artifacts?enterprise_id={ent}", headers=consultant).json() == []
 
 
 def _approved_artifact(client: TestClient, headers: dict, ent: str, content: str, auth: str, refs: list[str]) -> str:

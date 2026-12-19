@@ -42,6 +42,25 @@ def health(db: Session = Depends(get_db), storage: ObjectStorage = Depends(get_s
 
     checks["object_store"] = storage.health()
 
+    worker_status = "not_connected"
+    queue_depth = None
+    try:
+        client = redis.Redis(
+            host=settings.redis_host,
+            port=settings.redis_port,
+            password=settings.redis_password or None,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+            decode_responses=True,
+        )
+        queue_depth = int(client.llen(settings.run_queue_name))
+        alive = client.get("hrfde:worker:status")
+        worker_status = "ok" if alive else "not_running"
+        client.close()
+    except Exception:  # noqa: BLE001
+        worker_status = "unknown"
+    checks["worker"] = "ok" if worker_status == "ok" else worker_status
+
     unavailable = [k for k, v in checks.items() if v != "ok"]
     capabilities = {
         "llm": "configured" if settings.llm_configured else "not_configured",
@@ -51,12 +70,15 @@ def health(db: Session = Depends(get_db), storage: ObjectStorage = Depends(get_s
         "ragflow": "not_connected",
         "funasr": "not_connected",
         "docling": "not_connected",
+        "worker": worker_status,
+        "run_queue": settings.run_queue_name,
     }
     return {
         "status": "ok" if not unavailable else "degraded",
         "checks": checks,
         "unavailable": unavailable,
         "capabilities": capabilities,
+        "queue_depth": queue_depth,
         "auth_ready": settings.auth_configured,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }

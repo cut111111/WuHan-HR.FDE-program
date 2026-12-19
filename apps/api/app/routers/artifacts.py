@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -17,6 +18,7 @@ from ..models import (
     ArtifactVersion,
     AuditLog,
     Enterprise,
+    ExportRecord,
     User,
 )
 from ..schemas import (
@@ -26,6 +28,7 @@ from ..schemas import (
     ArtifactVersionOut,
     AuditLogOut,
     ExportOut,
+    ExportRecordOut,
 )
 
 router = APIRouter(tags=["artifacts"])
@@ -197,6 +200,21 @@ def export_markdown(
 
     reasons = gates.check_export(db, art, ver, audience)
     if reasons:
+        db.add(
+            ExportRecord(
+                enterprise_id=art.enterprise_id,
+                artifact_id=art.id,
+                artifact_kind=art.kind,
+                artifact_version=art.current_version,
+                audience=audience,
+                result="blocked",
+                gate_codes=[r["code"] for r in reasons],
+                file_sha256="",
+                filename="",
+                actor_id=user.id,
+                actor_role=user.role,
+            )
+        )
         audit.record(
             db, actor=user, action="export_blocked", entity="artifact", entity_id=art.id,
             after={"codes": [r["code"] for r in reasons]}, note=audience,
@@ -214,15 +232,55 @@ def export_markdown(
             "",
         ]
     )
-    audit.record(db, actor=user, action="export", entity="artifact", entity_id=art.id, note=audience)
+    markdown = header + (ver.content_md or "")
+    digest = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    filename = f"{art.kind}-{art.id[:8]}-v{art.current_version}.md"
+    db.add(
+        ExportRecord(
+            enterprise_id=art.enterprise_id,
+            artifact_id=art.id,
+            artifact_kind=art.kind,
+            artifact_version=art.current_version,
+            audience=audience,
+            result="ok",
+            gate_codes=[],
+            file_sha256=digest,
+            filename=filename,
+            actor_id=user.id,
+            actor_role=user.role,
+        )
+    )
+    audit.record(
+        db, actor=user, action="export", entity="artifact", entity_id=art.id,
+        after={"audience": audience, "sha256": digest}, note=audience,
+    )
     db.commit()
     return ExportOut(
         artifact_id=art.id,
         version=art.current_version,
         audience=audience,
-        filename=f"{art.kind}-{art.id[:8]}-v{art.current_version}.md",
-        markdown=header + (ver.content_md or ""),
+        filename=filename,
+        markdown=markdown,
     )
+
+
+@router.get("/exports", response_model=list[ExportRecordOut])
+def list_exports(
+    enterprise_id: str | None = None,
+    artifact_id: str | None = None,
+    result: str | None = None,
+    limit: int = Query(default=100, le=500),
+    db: Session = Depends(get_db),
+    user: User = Depends(any_user),
+) -> list[ExportRecord]:
+    stmt = select(ExportRecord)
+    if enterprise_id:
+        stmt = stmt.where(ExportRecord.enterprise_id == enterprise_id)
+    if artifact_id:
+        stmt = stmt.where(ExportRecord.artifact_id == artifact_id)
+    if result:
+        stmt = stmt.where(ExportRecord.result == result)
+    return list(db.scalars(stmt.order_by(ExportRecord.created_at.desc()).limit(limit)))
 
 
 @router.get("/audit-logs", response_model=list[AuditLogOut])

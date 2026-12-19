@@ -8,13 +8,14 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .llm import LLMClient
+from .llm import LLMClient, LLMError, estimate_cost
 from .models import (
     Artifact,
     ArtifactVersion,
@@ -39,6 +40,39 @@ class UnitResult:
     flags: list[dict] = field(default_factory=list)
     authorization_status: str = "internal_only"
     created_cards: int = 0
+    meta: dict = field(default_factory=dict)
+
+
+def _sum_usage(meta_list: list[dict]) -> dict:
+    """把多次调用的 token 数相加；任一次缺字段就保持 None，不补零。"""
+    keys = ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens")
+    total: dict[str, int | None] = {}
+    for k in keys:
+        vals = [m.get("usage", {}).get(k) for m in meta_list if m]
+        if not vals or any(v is None for v in vals):
+            total[k] = None
+        else:
+            total[k] = sum(int(v) for v in vals)
+    return total
+
+
+def _aggregate_meta(metas: list[dict], *, quote_hit_rate: float | None = None) -> dict:
+    """汇总一次运行的模型指标；缺失值保持 None/未知。"""
+    usage = _sum_usage(metas)
+    last = metas[-1] if metas else {}
+    return {
+        "model": last.get("model") or (metas[0].get("model") if metas else ""),
+        "reasoning_effort": last.get("reasoning_effort"),
+        "finish_reason": last.get("finish_reason"),
+        "usage": usage,
+        "duration_ms": sum(int(m.get("duration_ms") or 0) for m in metas),
+        "requests": sum(int(m.get("requests") or 0) for m in metas),
+        "parse_retries": sum(int(m.get("parse_retries") or 0) for m in metas),
+        "max_completion_tokens": last.get("max_completion_tokens"),
+        "truncation_bump": any(bool(m.get("truncation_bump")) for m in metas),
+        "quote_hit_rate": quote_hit_rate,
+        "cost": estimate_cost(usage),
+    }
 
 
 def _ext(name: str) -> str:
@@ -88,6 +122,7 @@ def _create_artifact(
 
 # ---------------------------------------------------------------- A1
 A1_SYSTEM = """你是企业访谈证据卡抽取器。只从给定原文中抽取可核对的事实，输出严格 JSON。
+只输出一个 JSON 对象，不要 markdown 代码块、不要任何解释文字。
 规则：
 1) quote 必须是原文中逐字出现的片段，不得改写、不得拼接、不得翻译。
 2) conclusion 只能描述 quote 直接支持的内容，禁止推断、禁止补充原文没有的数字。
@@ -151,9 +186,20 @@ def run_a1(
     flags: list[dict] = []
     created: list[EvidenceCard] = []
     blocks: list[str] = []
-    used_models: dict = {}
+    metas: list[dict] = []
+    budget = settings.llm_run_budget_seconds
+    started = time.monotonic()
+    stopped_early = False
+    quotes_total = 0
+    quotes_matched = 0
+    dropped_quote = 0
+    truncated = 0
+    effort = settings.effort_for("A1")
+    max_tokens = settings.max_completion_tokens_for("A1")
 
     for f in files:
+        if stopped_early:
+            break
         if _ext(f.filename) not in SUPPORTED_TEXT:
             flags.append(
                 {
@@ -169,21 +215,49 @@ def run_a1(
             flags.append({"code": "unreadable_file", "message": f"{f.filename}：读取或解码失败"})
             continue
 
-        for chunk in _chunks(text):
+        for idx, chunk in enumerate(_chunks(text)):
+            if time.monotonic() - started > budget:
+                flags.append(
+                    {
+                        "code": "chunk_budget_exceeded",
+                        "message": f"超过单次运行 {budget} 秒预算，{f.filename} 后续切片未处理",
+                    }
+                )
+                stopped_early = True
+                break
             user_prompt = (
                 f"来源文件：{f.filename}\n"
                 f"企业：{enterprise_id}\n\n===== 原文开始 =====\n{chunk}\n===== 原文结束 =====\n"
                 "请按要求抽取证据卡 JSON。"
             )
-            data, meta = client.complete_json(A1_SYSTEM, user_prompt)
-            used_models = meta
+            try:
+                data, meta = client.complete_json(
+                    A1_SYSTEM,
+                    user_prompt,
+                    effort=effort,
+                    max_completion_tokens=max_tokens,
+                )
+            except LLMError as exc:
+                if exc.code == "output_truncated":
+                    truncated += 1
+                # 单块失败不拖垮整次运行：记 flag 后继续下一块，已抽到的卡照常保留
+                flags.append(
+                    {
+                        "code": exc.code or "chunk_failed",
+                        "message": f"{f.filename} 第 {idx + 1} 块：{exc}",
+                    }
+                )
+                continue
+            metas.append(meta)
             for item in (data or {}).get("cards", []) if isinstance(data, dict) else []:
                 quote = str(item.get("quote", "")).strip()
                 conclusion = str(item.get("conclusion", "")).strip()
+                quotes_total += 1
                 if not quote or not conclusion:
                     flags.append({"code": "dropped_empty_field", "message": f"{f.filename}：缺 quote/conclusion"})
                     continue
                 if not _quote_present(quote, text):
+                    dropped_quote += 1
                     flags.append(
                         {
                             "code": "dropped_quote_not_found",
@@ -191,6 +265,7 @@ def run_a1(
                         }
                     )
                     continue
+                quotes_matched += 1
                 auth = str(item.get("authorization_status") or "internal_only")
                 if auth not in {"unknown", "internal_only", "client_confidential", "client_approved", "public"}:
                     auth = "internal_only"
@@ -223,6 +298,11 @@ def run_a1(
                 )
 
     if not created:
+        if truncated:
+            raise LLMError(
+                "output_truncated：全部切片输出被截断，未生成任何证据卡",
+                code="output_truncated",
+            )
         raise ValueError("no_evidence_extracted")
 
     db.flush()
@@ -245,17 +325,30 @@ def run_a1(
         authorization_status=artifact_auth,
         user=user,
     )
+    hit_rate = round(quotes_matched / quotes_total, 4) if quotes_total else None
+    meta = _aggregate_meta(metas, quote_hit_rate=hit_rate)
+    meta.update(
+        {
+            "quotes_total": quotes_total,
+            "quotes_matched": quotes_matched,
+            "dropped_quote_not_found": dropped_quote,
+            "chunks": len(metas),
+            "truncated_chunks": truncated,
+        }
+    )
     return UnitResult(
         artifact=artifact,
         evidence_refs=[c.id for c in created],
         flags=flags,
         authorization_status=artifact_auth,
         created_cards=len(created),
+        meta=meta,
     )
 
 
 # ---------------------------------------------------------------- A3
 A3_SYSTEM = """你是企业需求摘要撰写器。只能使用给定证据卡，输出严格 JSON。
+只输出一个 JSON 对象，不要 markdown 代码块、不要任何解释文字。
 规则：
 1) 每条结论必须挂 evidence_refs，值为给定证据卡的 id。
 2) 证据不足的地方写 pending_evidence，并留空，不得补写客户事实、数字、系统名。
@@ -294,9 +387,12 @@ def run_a3(
         for c in cards
     )
     client = LLMClient()
-    data, _meta = client.complete_json(
+    settings = get_settings()
+    data, meta = client.complete_json(
         A3_SYSTEM,
         f"企业：{enterprise_id}\n可用证据卡如下：\n{payload}\n\n请生成需求摘要 JSON。",
+        effort=settings.effort_for("A3"),
+        max_completion_tokens=settings.max_completion_tokens_for("A3"),
     )
 
     valid_ids = {c.id for c in cards}
@@ -345,11 +441,21 @@ def run_a3(
     )
     if any(r["pending_evidence"] for r in rows):
         flags.append({"code": "has_pending_evidence", "message": "摘要中存在待补证据条目"})
-    return UnitResult(artifact=artifact, evidence_refs=all_refs, flags=flags, authorization_status=auth)
+    pending_count = sum(1 for r in rows if r["pending_evidence"])
+    agg = _aggregate_meta([meta])
+    agg["pending_evidence_count"] = pending_count
+    return UnitResult(
+        artifact=artifact,
+        evidence_refs=all_refs,
+        flags=flags,
+        authorization_status=auth,
+        meta=agg,
+    )
 
 
 # ---------------------------------------------------------------- A7
 A7_SYSTEM = """你是 FDE 案例卡撰写器。只能基于给定证据卡与能力台账，输出严格 JSON。
+只输出一个 JSON 对象，不要 markdown 代码块、不要任何解释文字。
 规则：
 1) 效果数字必须有 baseline_value、baseline_source、after_value、number_source 四项，
    缺任何一项就把数字留空并在 risks 里写明“数字缺少基线来源，需补齐”。
@@ -395,9 +501,12 @@ def run_a7(
         f"[{c.id}] {c.conclusion}\n原文：{c.quote}\n授权：{c.authorization_status}" for c in cards
     )
     client = LLMClient()
-    data, _meta = client.complete_json(
+    settings = get_settings()
+    data, meta = client.complete_json(
         A7_SYSTEM,
         f"证据卡：\n{ev_txt}\n\n能力台账：\n{cap_txt}\n\n请生成案例卡 JSON。",
+        effort=settings.effort_for("A7"),
+        max_completion_tokens=settings.max_completion_tokens_for("A7"),
     )
 
     valid_ids = {c.id for c in cards}
@@ -483,5 +592,9 @@ def run_a7(
         user=user,
     )
     return UnitResult(
-        artifact=artifact, evidence_refs=refs, flags=flags, authorization_status=auth
+        artifact=artifact,
+        evidence_refs=refs,
+        flags=flags,
+        authorization_status=auth,
+        meta=_aggregate_meta([meta]),
     )

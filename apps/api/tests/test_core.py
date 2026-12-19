@@ -156,7 +156,7 @@ def test_file_upload_sha_and_unsupported(client: TestClient) -> None:
     assert dl.json()["url"].startswith("http://127.0.0.1:9000/")
 
 
-def test_agent_run_without_llm_is_needs_configuration(client: TestClient) -> None:
+def test_agent_run_is_queued_then_needs_configuration(client: TestClient, drain) -> None:
     consultant = login(client, "consultant")
     ent = client.post("/enterprises", json={"name": "无模型企业"}, headers=consultant).json()
     run = client.post(
@@ -166,10 +166,15 @@ def test_agent_run_without_llm_is_needs_configuration(client: TestClient) -> Non
     )
     assert run.status_code == 201
     body = run.json()
-    assert body["status"] == "needs_configuration"
+    assert body["status"] == "queued"
     assert body["draft_artifact_id"] is None
     assert body["cost"] is None
-    assert body["flags"][0]["code"] == "needs_configuration"
 
-    got = client.get(f"/agent-runs/{body['id']}", headers=consultant)
-    assert got.json()["status"] == "needs_configuration"
+    drained = drain()
+    assert drained == [body["id"]]
+
+    got = client.get(f"/agent-runs/{body['id']}", headers=consultant).json()
+    assert got["status"] == "needs_configuration"
+    assert got["draft_artifact_id"] is None
+    assert got["cost"] is None
+    assert got["flags"][0]["code"] == "needs_configuration"

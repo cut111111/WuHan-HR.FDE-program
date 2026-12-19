@@ -58,3 +58,10 @@ write_user = require_roles(*WRITE_ROLES)
 review_user = require_roles(*REVIEW_ROLES)
 any_user = require_roles(*ALL_ROLES)
 admin_user = require_roles("admin")
+
+
+def get_enqueuer() -> Callable[[str, str], bool]:
+    """任务入队函数；测试里用 dependency_overrides 换成内存实现。"""
+    from .queue import enqueue_run
+
+    return enqueue_run

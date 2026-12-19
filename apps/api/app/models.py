@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -250,6 +250,19 @@ class AgentRun(Base):
     flags: Mapped[list] = mapped_column(JSON, default=list)
     cost: Mapped[dict | None] = mapped_column(JSON, default=None)
     error: Mapped[str] = mapped_column(Text, default="")
+    # 幂等键：同一企业 + 同一 unit + 同一 key 只生成一次
+    idempotency_key: Mapped[str] = mapped_column(String(80), default="", index=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=0)
+    # ---- 模型调用参数与指标（每次运行可审计）----
+    reasoning_effort: Mapped[str] = mapped_column(String(20), default="")
+    max_completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    finish_reason: Mapped[str] = mapped_column(String(40), default="")
+    usage: Mapped[dict] = mapped_column(JSON, default=dict)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    quote_hit_rate: Mapped[float | None] = mapped_column(Float, default=None)
+    dropped_quote_count: Mapped[int] = mapped_column(Integer, default=0)
+    pending_evidence_count: Mapped[int] = mapped_column(Integer, default=0)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0)
     created_by: Mapped[str | None] = mapped_column(String(32), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -313,3 +326,37 @@ class AuditLog(Base):
     after: Mapped[dict | None] = mapped_column(JSON, default=None)
     note: Mapped[str] = mapped_column(String(400), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LoginAttempt(Base):
+    """登录尝试：用于失败限流与临时锁定。只记邮箱与来源，不记密码。"""
+
+    __tablename__ = "login_attempts"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    client: Mapped[str] = mapped_column(String(120), default="")
+    success: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    reason: Mapped[str] = mapped_column(String(60), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class ExportRecord(Base):
+    """导出历史：谁、何时、什么类型、哪个工件版本、门禁结果、文件哈希。"""
+
+    __tablename__ = "export_records"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    enterprise_id: Mapped[str] = mapped_column(ForeignKey("enterprises.id"), index=True)
+    artifact_id: Mapped[str] = mapped_column(String(32), index=True)
+    artifact_kind: Mapped[str] = mapped_column(String(20), default="")
+    artifact_version: Mapped[int] = mapped_column(Integer, default=1)
+    audience: Mapped[str] = mapped_column(String(20), default="internal")  # internal | client
+    # ok | blocked
+    result: Mapped[str] = mapped_column(String(20), default="ok", index=True)
+    gate_codes: Mapped[list] = mapped_column(JSON, default=list)
+    file_sha256: Mapped[str] = mapped_column(String(64), default="")
+    filename: Mapped[str] = mapped_column(String(200), default="")
+    actor_id: Mapped[str | None] = mapped_column(String(32), default=None)
+    actor_role: Mapped[str] = mapped_column(String(20), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

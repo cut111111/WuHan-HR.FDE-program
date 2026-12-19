@@ -40,6 +40,22 @@ def export_codes(resp: httpx.Response) -> list[str]:
     return [r.get("code", "") for r in detail.get("reasons", [])]
 
 
+def wait_run(client: httpx.Client, run_id: str, timeout: float = 120.0) -> dict:
+    """轮询异步运行直到终态；Worker 未启动时会超时，如实返回最后状态。"""
+    import time
+
+    deadline = time.monotonic() + timeout
+    body: dict = {}
+    while time.monotonic() < deadline:
+        resp = client.get(f"/agent-runs/{run_id}")
+        if resp.status_code == 200:
+            body = resp.json()
+            if body.get("status") in {"succeeded", "needs_configuration", "failed"}:
+                return body
+        time.sleep(1.0)
+    return body
+
+
 def main() -> int:
     settings = get_settings()
     if not settings.admin_seed_configured:
@@ -110,7 +126,8 @@ def main() -> int:
     check("记录的 SHA256 与本地一致", file_row["sha256"] == sha, file_row["sha256"][:12])
     check("parse_status=text（可解析）", file_row["parse_status"] == "text", file_row["parse_status"])
 
-    # 5. 模型未配置时，三个单元必须停在 needs_configuration，且不产出工件
+    # 5. 异步运行：POST 返回 queued，Worker 执行后更新状态
+    #    模型未配置时必须停在 needs_configuration，且不产出工件
     before = client.get("/artifacts", params={"enterprise_id": enterprise_id}).json()
     run_status = {}
     for unit in ("A1", "A3", "A7"):
@@ -123,10 +140,18 @@ def main() -> int:
                 "input_refs": [file_row["id"]],
                 "semantic_version": "v0.1",
                 "gate": "draft_only",
+                "idempotency_key": f"smoke-{unit}-{uuid.uuid4().hex[:8]}",
             },
         )
-        body = run.json() if run.status_code in (200, 201) else {}
-        run_status[unit] = body.get("status", f"http_{run.status_code}")
+        if run.status_code not in (200, 201):
+            run_status[unit] = f"http_{run.status_code}"
+            continue
+        queued = run.json()
+        check(f"{unit} 入队返回 queued", queued["status"] == "queued", queued["status"])
+        final = wait_run(client, queued["id"])
+        run_status[unit] = final.get("status", "timeout")
+        if final.get("status") in {"queued", "running"}:
+            check(f"{unit} Worker 在超时前完成", False, "请确认 Worker 已启动")
     expected = "needs_configuration" if not settings.llm_configured else "succeeded"
     check(
         f"A1/A3/A7 状态为 {expected}（未配置模型时不伪造输出）",
@@ -202,6 +227,24 @@ def main() -> int:
     client_export = client.post(f"/artifacts/{artifact_id}/export", params={"audience": "client"})
     check("未授权（internal_only）工件禁止客户版导出",
           "unauthorized_case" in export_codes(client_export), str(export_codes(client_export)))
+
+    # 7.1 导出历史：放行与被拦截都要留痕，成功记录带文件哈希
+    history = client.get("/exports", params={"enterprise_id": enterprise_id}).json()
+    ok_records = [r for r in history if r["result"] == "ok"]
+    blocked_records = [r for r in history if r["result"] == "blocked"]
+    check(
+        "导出历史同时记录放行与被拦截",
+        bool(ok_records) and bool(blocked_records),
+        f"ok={len(ok_records)} blocked={len(blocked_records)}",
+    )
+    check(
+        "导出历史含工件版本、类型与文件哈希",
+        bool(ok_records)
+        and ok_records[0]["file_sha256"]
+        and ok_records[0]["audience"] in {"internal", "client"}
+        and ok_records[0]["artifact_version"] >= 1,
+        f"sha={ok_records[0]['file_sha256'][:12] if ok_records else '—'}",
+    )
 
     # 8. 门禁：无证据 / 证据未确认 / 疑似个人信息
     no_ev = client.post(

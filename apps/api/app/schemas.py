@@ -418,6 +418,7 @@ class AgentRunCreate(BaseModel):
     input_refs: list[str] = Field(default_factory=list)
     semantic_version: str = "v0.1"
     gate: Literal["draft_only", "client_export_candidate"] = "draft_only"
+    idempotency_key: str = Field(default="", max_length=80)
 
 
 class AgentRunOut(ORMModel):
@@ -437,6 +438,17 @@ class AgentRunOut(ORMModel):
     error: str
     semantic_version: str
     gate: str
+    idempotency_key: str
+    attempt: int
+    reasoning_effort: str = ""
+    max_completion_tokens: int = 0
+    finish_reason: str = ""
+    usage: dict[str, Any] = {}
+    duration_ms: int = 0
+    quote_hit_rate: float | None = None
+    dropped_quote_count: int = 0
+    pending_evidence_count: int = 0
+    retry_count: int = 0
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -500,3 +512,27 @@ class AuditLogOut(ORMModel):
     entity_id: str
     note: str
     created_at: datetime
+
+
+class ExportRecordOut(ORMModel):
+    id: str
+    enterprise_id: str
+    artifact_id: str
+    artifact_kind: str
+    artifact_version: int
+    audience: str
+    result: str
+    gate_codes: list[Any]
+    file_sha256: str
+    filename: str
+    actor_id: str | None
+    actor_role: str
+    created_at: datetime
+
+
+class UserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, max_length=120)
+    role: Role | None = None
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=200)

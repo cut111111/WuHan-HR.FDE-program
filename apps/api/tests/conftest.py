@@ -21,12 +21,15 @@ from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app.db import Base, get_db  # noqa: E402
+from app.deps import get_enqueuer  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import User  # noqa: E402
+from app.models import AgentRun, User  # noqa: E402
+from app.runner import execute_run  # noqa: E402
 from app.security import hash_password  # noqa: E402
 from app.storage import get_storage  # noqa: E402
 
 PASSWORD = "Passw0rd!123"
+ADMIN_PASSWORD = "AdminPassw0rd!2026"
 
 
 class FakeStorage:
@@ -97,15 +100,44 @@ def users(db_session: Session) -> dict[str, User]:
 
 
 @pytest.fixture()
-def client(db_session: Session, storage: FakeStorage, users: dict[str, User]) -> Iterator[TestClient]:
+def queue_ids() -> list[str]:
+    return []
+
+
+@pytest.fixture()
+def client(
+    db_session: Session, storage: FakeStorage, users: dict[str, User], queue_ids: list[str]
+) -> Iterator[TestClient]:
     def _get_db() -> Iterator[Session]:
         yield db_session
 
+    def _enqueue(run_id: str, trace_id: str) -> bool:
+        queue_ids.append(run_id)
+        return True
+
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_storage] = lambda: storage
+    app.dependency_overrides[get_enqueuer] = lambda: _enqueue
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def drain(db_session: Session, storage: FakeStorage, queue_ids: list[str]):
+    """把入队的 run 同步执行掉，模拟 Worker 消费。"""
+
+    def _drain() -> list[str]:
+        done = []
+        while queue_ids:
+            run_id = queue_ids.pop(0)
+            run = db_session.get(AgentRun, run_id)
+            assert run is not None
+            execute_run(db_session, run, storage)
+            done.append(run_id)
+        return done
+
+    return _drain
 
 
 def login(client: TestClient, role: str = "consultant") -> dict[str, str]:

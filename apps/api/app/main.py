@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 
 from .config import get_settings
@@ -131,3 +134,20 @@ app.include_router(
         has_refs=False,
     )
 )
+
+# ---- 前端静态托管（可选）：apps/web 构建出 dist 后，由 API 在本机 127.0.0.1:8000 提供 ----
+_WEB_DIST = Path(__file__).resolve().parents[3] / "apps" / "web" / "dist"
+if _WEB_DIST.is_dir():
+    app.mount("/assets", StaticFiles(directory=_WEB_DIST / "assets"), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def serve_index() -> FileResponse:
+        return FileResponse(_WEB_DIST / "index.html")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def serve_spa(path: str) -> FileResponse:
+        # 后端路由已先注册，未命中的路径回落到 SPA 入口
+        target = _WEB_DIST / path
+        if target.is_file():
+            return FileResponse(target)
+        return FileResponse(_WEB_DIST / "index.html")

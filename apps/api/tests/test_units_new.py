@@ -51,6 +51,9 @@ def fake_llm(monkeypatch):
     payload: dict = {"data": {}}
 
     class _Client:
+        def __init__(self, model=None):  # 对齐 LLMClient(model=...) 影子对比参数
+            self.model = model
+
         def complete_json(self, system, user, **kwargs):  # noqa: ARG002
             return payload["data"], dict(META)
 

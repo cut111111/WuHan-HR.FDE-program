@@ -1,4 +1,4 @@
-# 运行手册（Phase 1：PostgreSQL + Redis + RustFS）
+# 运行手册（PostgreSQL + Redis + RustFS + API + Web）
 
 项目目录：`D:\dev\hr-fde-workbench`
 所有端口只绑 `127.0.0.1`，不对公网暴露。
@@ -24,14 +24,76 @@ docker compose ps                  # 期望三个 healthy
 .\.venv\Scripts\python.exe infra\scripts\verify-object-store.py put
 ```
 
+## 1.1 应用层启动（API / Web）
+
+```powershell
+# 数据库迁移（首次或迁移文件有变化时）
+cd D:\dev\hr-fde-workbench\apps\api
+uv sync --python 3.12
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic current        # 期望输出 5ea6f1f7fa4c (head)
+
+# API：127.0.0.1:8000（前台运行，Ctrl+C 停止）
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# Web：127.0.0.1:5173（另一个窗口）
+cd D:\dev\hr-fde-workbench\apps\web
+npm install
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+验证：
+
+```powershell
+curl.exe -s http://127.0.0.1:8000/health      # status=ok，checks 三项 ok
+curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5173/   # 200
+```
+
+`/health` 里 `capabilities.llm` 为 `not_configured` 表示模型未配置（正常），
+此时 `POST /agent-runs` 返回 `needs_configuration`，不产出内容。
+
+### 模型配置位置
+
+只写仓库根 `.env`：
+
+```
+LLM_BASE_URL=...   LLM_API_KEY=...   LLM_MODEL=...
+```
+
+三项齐全才会启用；改完重启 API 生效。**不要把密钥写进 RUNBOOK、日志、Git 或聊天。**
+
 ## 2. 停止
 
 ```powershell
+# 应用层：在运行 uvicorn / vite 的窗口按 Ctrl+C
+# 若在后台启动过，按端口找进程再停（只停端口监听者，不动其他进程）
+Get-NetTCPConnection -LocalPort 8000,5173 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+
 cd D:\dev\hr-fde-workbench
 docker compose stop                # 只停容器，保留容器与数据
 docker compose down                # 移除容器，保留命名卷（数据不丢）
 # 注意：不要加 -v，-v 会删除命名卷，等于清库
 ```
+
+## 2.1 测试
+
+```powershell
+# 后端单元 + API 测试（SQLite 内存库 + 假对象存储，不写真实库/真实 bucket）
+cd D:\dev\hr-fde-workbench\apps\api
+.\.venv\Scripts\python.exe -m pytest -q
+
+# 前端类型检查 + 构建
+cd D:\dev\hr-fde-workbench\apps\web
+npm run build
+
+# 端到端最小闭环冒烟（需 API 已在 8000 运行）
+cd D:\dev\hr-fde-workbench
+apps\api\.venv\Scripts\python.exe apps\api\scripts\smoke_minimal.py
+```
+
+冒烟脚本会新建一家脱敏测试企业与一份测试工件，只使用
+`apps/api/tests/fixtures/desensitized_interview.txt`，不接触真实客户数据。
+脚本退出码 0 表示全部断言通过；失败项逐条打印 `FAIL`。
 
 ## 3. 状态与日志
 
@@ -195,8 +257,16 @@ docker compose start object-store
 
 ## 9. 本阶段未接通
 
-Langfuse、LiteLLM、RAGFlow、FunASR、Docling/PaddleOCR、n8n/Activepieces 均未启动、未接入，
-接口层返回 `not_connected`，不得返回伪造结果。
+| 组件 | 状态 | 表现 |
+|---|---|---|
+| 模型（LLM） | 未配置 | `/health` 显示 `llm: not_configured`；`POST /agent-runs` 返回 `needs_configuration`，零工件 |
+| Presidio 脱敏 | 未接入 | 只用 `app/pii.py` 正则拦截（手机号/身份证/邮箱/银行卡），UI 与导出报错均标注"Presidio 未接通" |
+| Langfuse | 未接通 | trace 落本地 `agent_runs.trace_id` + `audit_logs`，不伪造 Langfuse 结果 |
+| LiteLLM | 未接通 | 直连 OpenAI 兼容接口 |
+| RAGFlow / FunASR / Docling+PaddleOCR | 未接入 | PDF、Office、音频上传返回 `parse_status=unsupported` |
+| Worker 异步执行 | 未启用 | Agent 运行为同步执行 |
+
+接口层返回 `not_connected` / `not_configured`，**不得返回伪造结果**。
 
 ## 10. 对象存储说明
 

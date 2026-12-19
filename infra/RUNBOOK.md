@@ -24,29 +24,54 @@ docker compose ps                  # 期望三个 healthy
 .\.venv\Scripts\python.exe infra\scripts\verify-object-store.py put
 ```
 
-## 1.1 应用层启动（API / Web）
+## 1.1 应用层启动（API / Worker / Web）
+
+### 推荐：一键启动
+
+```powershell
+cd D:\dev\hr-fde-workbench
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1
+```
+
+脚本行为：检查 Docker → `docker compose up -d` → 等三个容器 healthy → 检查 8000/5173 占用
+（**只报告，不杀进程**）→ 后台启动 API（8000）与 Worker → 把 PID 写入 `.run\{api,worker}.pid`，
+日志写 `.run\api.log` / `.run\api.err.log` / `.run\worker.log` / `.run\worker.err.log`。
+
+- 状态：`powershell -ExecutionPolicy Bypass -File scripts\status.ps1`
+- 停止：`powershell -ExecutionPolicy Bypass -File scripts\stop.ps1`
+  （只停 API/Worker；容器默认不动，要停容器加 `-IncludeContainers`）
+- 端口冲突时脚本会报出占用 PID 并退出，需要人工确认后再处理。
+
+### 手动启动（排障用）
 
 ```powershell
 # 数据库迁移（首次或迁移文件有变化时）
 cd D:\dev\hr-fde-workbench\apps\api
 uv sync --python 3.12
 .\.venv\Scripts\python.exe -m alembic upgrade head
-.\.venv\Scripts\python.exe -m alembic current        # 期望输出 5ea6f1f7fa4c (head)
+.\.venv\Scripts\python.exe -m alembic current        # 期望 7c1a4d2e9b30 (head)
 
-# API：127.0.0.1:8000（前台运行，Ctrl+C 停止）
+# API：127.0.0.1:8000
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-# Web：127.0.0.1:5173（另一个窗口）
-cd D:\dev\hr-fde-workbench\apps\web
-npm install
-npm run dev -- --host 127.0.0.1 --port 5173
+# Worker：消费 Redis 队列 hrfde:agent_runs（另一个窗口）
+.\.venv\Scripts\python.exe -m app.worker
+# 单次处理一条后退出（调试用）：.\.venv\Scripts\python.exe -m app.worker --once
 ```
+
+### 前端：二选一
+
+| 方式 | 命令 | 入口 | 说明 |
+|---|---|---|---|
+| 生产构建（默认） | `cd apps\web; npm run build` | `http://127.0.0.1:8000/` | API 检测到 `apps/web/dist` 后同源托管 + SPA 回落；单端口、无跨域 |
+| 开发热更新 | `npm run dev -- --host 127.0.0.1 --port 5173` | `http://127.0.0.1:5173` | 仅开发用，Vite 代理到 8000 |
 
 验证：
 
 ```powershell
-curl.exe -s http://127.0.0.1:8000/health      # status=ok，checks 三项 ok
-curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5173/   # 200
+curl.exe -s http://127.0.0.1:8000/health
+# status=ok，checks 含 postgres/redis/object_store/worker；queue_depth 为当前排队数
+curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8000/      # 200（有 dist 时返回页面）
 ```
 
 `/health` 里 `capabilities.llm` 为 `not_configured` 表示模型未配置（正常），
@@ -62,14 +87,44 @@ LLM_BASE_URL=...   LLM_API_KEY=...   LLM_MODEL=...
 
 三项齐全才会启用；改完重启 API 生效。**不要把密钥写进 RUNBOOK、日志、Git 或聊天。**
 
+### 模型参数（MiniMax，OpenAI 兼容协议）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `LLM_REASONING_EFFORT_A1` | `low` | A1 证据抽取的思考强度 |
+| `LLM_REASONING_EFFORT_A3` | `medium` | A3 需求摘要 |
+| `LLM_REASONING_EFFORT_A7` | `medium` | A7 案例卡 |
+| `LLM_MAX_COMPLETION_TOKENS_A1` | `8000` | 输出上限（含思考 token） |
+| `LLM_MAX_COMPLETION_TOKENS_A3/A7` | `12000` | 同上 |
+| `LLM_TRUNCATION_BUMP_CAP` | `24000` | 截断后自动放大一次的天花板 |
+| `LLM_PARSE_RETRIES` | `2` | JSON 解析失败重试次数 |
+| `LLM_TIMEOUT_SECONDS` | `120` | 单次请求超时 |
+| `LLM_PRICE_INPUT_PER_MTOK` / `CACHED` / `OUTPUT` | `1.0` / `0.1` / `4.0` | 元/百万 token，用于成本估算 |
+
+行为约定：
+
+- 每次请求**显式**传 `reasoning_effort` 与 `max_completion_tokens`，不依赖服务端默认（默认是 max）。
+- **不传** `temperature` / `top_p`（MiniMax 固定 1 / 0.95），也不传 `response_format`；
+  可重复性靠 JSON 解析 + schema 校验 + 原文逐字核对 + 门禁。
+- 只看 `message.content` 作为业务结果；`reasoning_content` 不写工件、不导出、不写业务日志
+  （只记布尔 `reasoning_present`）。
+- `finish_reason=length` → 上限翻倍重试一次（不超过 `LLM_TRUNCATION_BUMP_CAP`）；
+  仍截断则标 `output_truncated` 失败，**空 content / 半截 JSON 不入库**。
+- 指标落 `agent_runs`：model、reasoning_effort、max_completion_tokens、finish_reason、usage
+  （输入/缓存读/输出）、duration_ms、quote_hit_rate、dropped_quote_count、pending_evidence_count、retry_count、cost。
+- `cost` 是按公开价估算的金额，附 `estimated: true` 与「估算，以账单为准」；usage 缺失时为 `null`，不编造。
+
 ## 2. 停止
 
 ```powershell
-# 应用层：在运行 uvicorn / vite 的窗口按 Ctrl+C
-# 若在后台启动过，按端口找进程再停（只停端口监听者，不动其他进程）
-Get-NetTCPConnection -LocalPort 8000,5173 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
-
+# 推荐：只停本仓库的 API 与 Worker（按 .run 下 pid，兜底只清理命令行含 app.main:app / app.worker 的进程）
 cd D:\dev\hr-fde-workbench
+powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
+
+# 手动：在运行 uvicorn / vite 的窗口按 Ctrl+C
+
+# 需要停容器时（保留容器与数据）
+powershell -ExecutionPolicy Bypass -File scripts\stop.ps1 -IncludeContainers
 docker compose stop                # 只停容器，保留容器与数据
 docker compose down                # 移除容器，保留命名卷（数据不丢）
 # 注意：不要加 -v，-v 会删除命名卷，等于清库
@@ -86,7 +141,7 @@ cd D:\dev\hr-fde-workbench\apps\api
 cd D:\dev\hr-fde-workbench\apps\web
 npm run build
 
-# 端到端最小闭环冒烟（需 API 已在 8000 运行）
+# 端到端最小闭环冒烟（需 API 与 Worker 均已在 8000 运行）
 cd D:\dev\hr-fde-workbench
 apps\api\.venv\Scripts\python.exe apps\api\scripts\smoke_minimal.py
 ```
@@ -95,15 +150,44 @@ apps\api\.venv\Scripts\python.exe apps\api\scripts\smoke_minimal.py
 `apps/api/tests/fixtures/desensitized_interview.txt`，不接触真实客户数据。
 脚本退出码 0 表示全部断言通过；失败项逐条打印 `FAIL`。
 
+异步化之后冒烟的行为：三个单元 `POST /agent-runs` 断言返回 `queued`，然后轮询
+`GET /agent-runs/{id}` 到终态（最长 90 秒）。模型未配置时期望 `needs_configuration` 且零工件；
+同时校验导出历史（放行/拦截都留痕、含工件版本与文件哈希）。
+
+2026-12-19 实测：31 项断言全部 PASS（含登录限流之外的完整链路）。
+
 ## 3. 状态与日志
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File scripts\status.ps1   # 容器 + /health + 进程 + 端口 + dist
+
 docker compose ps
 docker compose logs --tail=100 postgres
 docker compose logs --tail=100 redis
 docker compose logs --tail=100 object-store
 docker inspect --format '{{.Name}} {{.State.Health.Status}}' hrfde-postgres hrfde-redis hrfde-object-store
+
+Get-Content .run\api.err.log -Tail 50      # API 错误
+Get-Content .run\worker.err.log -Tail 50   # Worker 错误
 ```
+
+`/health` 关键字段：
+
+| 字段 | 含义 |
+|---|---|
+| `checks.postgres/redis/object_store` | 三个依赖是否可连 |
+| `checks.worker` | Worker 心跳（Redis key `hrfde:worker:status`，TTL 30 秒）；Worker 停止后 30 秒内变 `stale` |
+| `queue_depth` | 队列 `hrfde:agent_runs` 待处理条数 |
+| `capabilities.llm` | `configured` / `not_configured`（只看三项是否非空，不返回密钥） |
+| `capabilities.presidio/langfuse/litellm/...` | 恒为 `not_connected`，不伪造 |
+
+## 3.1 Agent 异步与幂等
+
+- `POST /agent-runs` 只入队，返回 `status=queued` 与 `run_id`、`trace_id`。
+- Worker 领取后 `running`，结束写 `succeeded` / `needs_configuration` / `failed`，失败原因落 `error`。
+- 前端详情页轮询 `GET /agent-runs/{id}` 直到终态。
+- 幂等：请求头 `Idempotency-Key`（缺省用请求体哈希），重复提交返回同一个 run，不重复生成。
+- 队列不可用时返回 503，并把该 run 标记 `failed`（`queue_unavailable`），不会假装已排队。
 
 ## 4. 验收（每次启动后建议跑一遍）
 
@@ -233,6 +317,58 @@ docker compose start object-store
 .\.venv\Scripts\python.exe infra\scripts\verify-object-store.py check
 ```
 
+### 6.3 恢复演练（2026-12-19 实测，可复制执行）
+
+目标：证明备份可恢复到临时库，**不动 `hrfde` 生产库**。
+
+```powershell
+cd D:\dev\hr-fde-workbench
+$dump = "hrfde-restore-20261219-173504.dump"           # 换成最新 dump
+docker cp ".\backup\$dump" "hrfde-postgres:/tmp/$dump"
+docker exec hrfde-postgres psql -U hrfde_app -d postgres -c "DROP DATABASE IF EXISTS hrfde_restore_test;"
+docker exec hrfde-postgres psql -U hrfde_app -d postgres -c "CREATE DATABASE hrfde_restore_test OWNER hrfde_app;"
+docker exec hrfde-postgres pg_restore -U hrfde_app -d hrfde_restore_test --no-owner --no-privileges "/tmp/$dump"
+
+# 核对：表数量 / 关键表行数 / alembic 版本（与生产库对比）
+docker exec hrfde-postgres psql -U hrfde_app -d hrfde_restore_test -At -c "select count(*) from information_schema.tables where table_schema='public';"
+docker exec hrfde-postgres psql -U hrfde_app -d hrfde_restore_test -At -c "select version_num from alembic_version;"
+
+# 演练结束：删除临时库与容器内 dump（生产库不动）
+docker exec hrfde-postgres psql -U hrfde_app -d postgres -c "DROP DATABASE hrfde_restore_test;"
+docker exec hrfde-postgres rm -f "/tmp/$dump"
+```
+
+本次结果：
+
+| 项目 | 生产库 `hrfde` | 临时库 `hrfde_restore_test` |
+|---|---|---|
+| public 表数量 | 16 | 16 |
+| alembic 版本 | `7c1a4d2e9b30` | `7c1a4d2e9b30` |
+| users | 2 | 2 |
+| enterprises | 2 | 2 |
+| agent_runs | 6 | 6 |
+| artifacts | 8 | 8 |
+| export_records | 6 | 6 |
+| audit_logs | 54 | 54 |
+
+- 备份文件：`backup\hrfde-restore-20261219-173504.dump`，50,752 B，SHA256 `2F1DE84C…F93C`
+- 恢复耗时 < 5 秒，`pg_restore` 无错误输出
+- 演练后 `pg_database` 中只剩 `hrfde`；生产库行数不变（2/2/6）
+
+对象卷备份与清单校验（同一轮）：
+
+```powershell
+$tar = "objectdata-restore-20261219-173535.tar.gz"
+docker run --rm -v hrfde_objectdata:/data:ro -v "D:\dev\hr-fde-workbench\backup:/backup" alpine tar czf "/backup/$tar" -C /data .
+docker run --rm -v "D:\dev\hr-fde-workbench\backup:/backup:ro" alpine tar tzf "/backup/$tar"
+```
+
+- 文件 8,399,854 B，SHA256 `C69E9D9E…C25C`，清单 61 条
+- 含 `./hr-fde-files/<enterprise_id>/<file_id>.txt/...` 与 `.rustfs.sys/` 元数据
+- 卷以 `:ro` 只读挂载打包，**未覆盖现有卷**
+
+> 对象卷恢复仍是高风险操作（见 6.2），执行前先停容器并确认目标卷。
+
 ## 7. 故障排查
 
 | 现象 | 先查什么 | 处理 |
@@ -264,7 +400,8 @@ docker compose start object-store
 | Langfuse | 未接通 | trace 落本地 `agent_runs.trace_id` + `audit_logs`，不伪造 Langfuse 结果 |
 | LiteLLM | 未接通 | 直连 OpenAI 兼容接口 |
 | RAGFlow / FunASR / Docling+PaddleOCR | 未接入 | PDF、Office、音频上传返回 `parse_status=unsupported` |
-| Worker 异步执行 | 未启用 | Agent 运行为同步执行 |
+
+> Worker 已启用（Redis 队列 `hrfde:agent_runs`），不再是同步执行；`/health` 的 `checks.worker` 反映心跳。
 
 接口层返回 `not_connected` / `not_configured`，**不得返回伪造结果**。
 

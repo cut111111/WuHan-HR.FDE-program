@@ -22,6 +22,7 @@ backup/
 # ===== 日志 =====
 logs/
 *.log
+.run/
 npm-debug.log*
 yarn-error.log*
 pnpm-debug.log*

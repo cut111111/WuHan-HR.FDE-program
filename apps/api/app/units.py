@@ -1344,8 +1344,10 @@ def run_a6(
             f"- {c.title}｜{c.industry}｜效果：{c.after_value or '未提供'}｜基线：{c.baseline_value or '未提供'}"
             f"（来源：{c.number_source or '未提供'}）"
         )
+    empty_note = "相关案例可在授权确认后补充提供"
     if not chosen_cases:
-        md.append("- 暂无已授权可对外案例")
+        # 客户版用中性表述；真实原因与门禁码只放在内部备注块里，客户版导出时整块剔除
+        md.append(f"- {empty_note}")
     md.extend(
         [
             "",
@@ -1357,6 +1359,34 @@ def run_a6(
             fields["next_steps"] or "待补",
         ]
     )
+
+    case_section: dict = {"mode": "cited", "neutral_note": "", "candidates": len(cases)}
+    if not chosen_cases:
+        internal_codes = ["unauthorized_case"]
+        if sample_cases:
+            internal_codes.append("sample_case_excluded")
+        internal_note = (
+            f"可引用案例为空。候选已授权案例 {len(cases)} 张；生成层剔除样本案例 {len(sample_cases)} 张。"
+            f"客户版若仍出现案例引用，导出门禁会以 {'、'.join(internal_codes)} 拦截。"
+        )
+        case_section = {
+            "mode": "empty",
+            "neutral_note": empty_note,
+            "internal_note": internal_note,
+            "internal_codes": internal_codes,
+            "candidates": len(cases),
+            "sample_excluded": len(sample_cases),
+        }
+        md.extend(
+            [
+                "",
+                "## 内部备注",
+                "",
+                "<!-- internal-only:start -->",
+                internal_note,
+                "<!-- internal-only:end -->",
+            ]
+        )
 
     all_refs = sorted({r for p in plan for r in p["evidence_refs"]})
     refed = [c for c in cards if c.id in set(all_refs)]
@@ -1378,6 +1408,7 @@ def run_a6(
         content_json={
             "sections": {**fields, "scenario_plan": plan},
             "case_refs": [c.code or c.id for c in chosen_cases],
+            "case_section": case_section,
             "excluded_sample_cases": [c.code or c.title for c in sample_cases],
             "forbidden_removed": removed,
             "source_ranking_artifact": a5[0].id,

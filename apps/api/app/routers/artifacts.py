@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -33,6 +34,16 @@ from ..schemas import (
 )
 
 router = APIRouter(tags=["artifacts"])
+
+_INTERNAL_BLOCK = re.compile(
+    r"<!--\s*internal-only:start\s*-->.*?<!--\s*internal-only:end\s*-->", re.S
+)
+
+
+def _strip_internal_blocks(md: str) -> str:
+    """客户版导出剔除内部备注块（含真实原因与门禁码），并压掉多余空行。"""
+    cleaned = _INTERNAL_BLOCK.sub("", md)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).rstrip() + "\n"
 
 
 def _get_artifact(db: Session, artifact_id: str) -> Artifact:
@@ -268,7 +279,7 @@ def export_markdown(
             "",
         ]
     )
-    markdown = header + (ver.content_md or "")
+    markdown = header + (_strip_internal_blocks(ver.content_md or "") if audience == "client" else (ver.content_md or ""))
     digest = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
     filename = f"{art.kind}-{art.id[:8]}-v{art.current_version}.md"
     db.add(

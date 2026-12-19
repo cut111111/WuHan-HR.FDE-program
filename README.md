@@ -3,15 +3,16 @@
 把"企业底稿 → 上传脱敏资料 → A1 证据卡 → A3 需求摘要 → A7 案例卡 → 人工确认 → 导出 Markdown"
 这条链跑通的本地最小闭环。
 
-当前阶段：**第五阶段（可用性与安全补齐 + 恢复演练）**。模型未配置时，三个单元在 Worker 里停下并返回
-`needs_configuration`，不产出任何内容；文件上传、四张纸 CRUD、登录限流、异步队列、门禁、导出历史、
-已确认工件导出均可独立跑通。
+当前阶段：**第十阶段（PDF 文本层接入 + 真实样本接入清单可执行化）**。八单元 A1–A8 已闭环
+（异步队列 + draft + 人工确认 + 证据引用 + 授权门禁 + 导出历史）；模型未配置时单元在 Worker 里停下并返回
+`needs_configuration`，不产出任何内容。文件上传支持 `txt / md / csv / PDF（文本层）`。
 
-## 硬约束（先读 `AGENTS.md`）
+## 红线与硬约束（先读 `AGENTS.md`）
 
 生成物默认 `draft`，人签后才可用；无证据不生成；未授权案例和数字不进客户版；
 个人信息不进提案、营销标签、日志和公有云；禁止自动外呼、群发、加好友、招聘平台自动打招呼；
-开发只用脱敏样本和沙箱账号。
+开发只用脱敏样本和沙箱账号；公有云只跑脱敏样本，合成/结构样本必须标 `synthetic_desensitized`，
+不把合成样本当真实案例；任何模型切换都要人工决定，系统不自动切。
 
 ## 目录结构
 
@@ -35,7 +36,7 @@ hr-fde-workbench/
 
 | 服务 | 端口 | 说明 |
 |---|---|---|
-| PostgreSQL | 5432 | 业务库 `hrfde`（16 张表，Alembic head `7c1a4d2e9b30`） |
+| PostgreSQL | 5432 | 业务库 `hrfde`（17 张表，Alembic head `8a1c3d5e7f90`） |
 | Redis | 6379 | Agent 任务队列 `hrfde:agent_runs` + Worker 心跳 |
 | RustFS S3 API | 9000 | 原始文件（bucket `hr-fde-files`，私有） |
 | RustFS Console | 9001 | 浏览器控制台 |
@@ -84,7 +85,8 @@ powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
 
 登录、企业列表、企业详情（8 个页签：概览/企业底稿/项目/文件/证据卡/案例卡/能力台账/工件与运行）、
 四张纸的新建·编辑·提交·确认·驳回·软删除、人工新建草稿入口、文件上传与受控下载、
-A1/A3/A7 运行按钮与实时状态、草稿查看与证据引用、确认/驳回、Markdown 导出、导出历史、系统健康。
+A1–A8 运行按钮与实时状态、草稿查看与证据引用、确认/驳回、Markdown 导出、导出历史、系统健康、
+资料接入清单（五项资料脱敏与授权登记，未脱敏/未授权上传直接拦截）。
 
 空状态就是空状态，不用假数据填充；`draft` / 待确认 / 未授权 / 未接通均显式标注。
 
@@ -93,7 +95,7 @@ A1/A3/A7 运行按钮与实时状态、草稿查看与证据引用、确认/驳�
 ```powershell
 # 后端单元 + API 测试（SQLite 内存库 + 假存储，不碰真实数据）
 cd D:\dev\hr-fde-workbench\apps\api
-.\.venv\Scripts\python.exe -m pytest -q          # 29 passed
+.\.venv\Scripts\python.exe -m pytest -q          # 72 passed
 
 # 前端类型检查 + 生产构建
 cd D:\dev\hr-fde-workbench\apps\web
@@ -166,12 +168,18 @@ bucket `hr-fde-files` 私有、禁止匿名读写；变量统一 `S3_ENDPOINT` /
 | LiteLLM | 未接通 | 直连 OpenAI 兼容接口 |
 | RAGFlow | 未接入 | 第二批 |
 | FunASR + 3D-Speaker | 未接入 | 音频上传返回 `unsupported` |
-| Docling + PaddleOCR | 未接入 | PDF 上传返回 `unsupported` |
+| OCR（RapidOCR） | 未接入 | 扫描件 PDF 标 `needs_ocr`，不假装解析成功 |
+| Docling | 未接入 | 表格结构化先不做，PDF 只取文本层 |
 | n8n / Activepieces | 未接通 | 本阶段不接外部系统 |
 
 ## 已知边界
 
-- 只解析 `txt` / `md` / `csv`；PDF、Office、音频**明确返回 `unsupported`**，不假装已解析。
+- 支持 `txt` / `md` / `csv` / `PDF 文本层`；音频、Office 明确返回 `unsupported`，不假装已解析。
+- PDF 按页保留页码（`文件名（第 N 页）`，证据卡 `quote_locator` 为空时回填「第 N 页」）；
+  单文件页数上限 `MAX_PDF_PAGES`（默认 50），超限提示拆分后上传；加密提示先解密、损坏提示文件异常；
+  扫描件（无文本层）标 `needs_ocr`。
+- A6 客户版无「可引用案例」时用中性表述（「相关案例可在授权确认后补充提供」），
+  真实原因与门禁码只写在内部备注块，客户版导出时剔除。
 - 案例卡效果数字必须带基线来源，四个数字字段不全时清空并记 `missing_baseline_source`。
 - A1 抽出的原文引用必须在源文件中逐字出现，否则丢弃并记 `dropped_quote_not_found`（计入命中率）。
 - A3 无证据内容标 `pending_evidence`，不补写客户事实和数字。

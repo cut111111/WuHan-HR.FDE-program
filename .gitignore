@@ -15,6 +15,7 @@ exports/
 uploads/
 tmp/
 backup/
+reports/
 *.sqlite
 *.sqlite3
 *.db

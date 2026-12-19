@@ -265,6 +265,11 @@ class AgentRun(Base):
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     # 人工抽样结论（只由人工填写；模型不得写入）
     manual_review_note: Mapped[str] = mapped_column(Text, default="")
+    # 运行性质：chain（完整八单元链路）| smoke | guard | retry | test | unknown
+    # 只有 chain 才可能计入“合格完整链路”，其余一律不计入评估门槛
+    run_kind: Mapped[str] = mapped_column(String(20), default="unknown", index=True)
+    # 同一批完整链路共享的批次号，用于判定整条链路是否全单元成功
+    chain_id: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     created_by: Mapped[str | None] = mapped_column(String(32), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

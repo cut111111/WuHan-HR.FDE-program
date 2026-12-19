@@ -73,8 +73,10 @@ class Settings(BaseSettings):
     llm_max_completion_tokens_a6: int = Field(default=16000, alias="LLM_MAX_COMPLETION_TOKENS_A6")
     llm_max_completion_tokens_a7: int = Field(default=12000, alias="LLM_MAX_COMPLETION_TOKENS_A7")
     llm_max_completion_tokens_a8: int = Field(default=8000, alias="LLM_MAX_COMPLETION_TOKENS_A8")
-    # 累计真实脱敏运行达到该次数后，提示可评估 MiniMax-M4（只提示，不自动切换）
+    # [弃用] 旧的“累计运行次数”门槛：冒烟/守卫/重试不可计入，保留字段只为兼容旧 .env
     m4_eval_min_runs: int = Field(default=20, alias="M4_EVAL_MIN_RUNS")
+    # 新的合格门槛：不同脱敏样本的完整 A1–A8 链路条数（每条需人工抽样结论）
+    chain_target: int = Field(default=3, alias="CHAIN_TARGET")
     # 输出被截断时自动放大上限重试一次（上限翻倍，但不超过 24000）
     llm_truncation_bump_cap: int = Field(default=24000, alias="LLM_TRUNCATION_BUMP_CAP")
     # JSON 解析失败的最大重试次数（不含首次）

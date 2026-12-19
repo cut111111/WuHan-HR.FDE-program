@@ -62,8 +62,9 @@ def test_number_without_source_blocks_client_export(db_session: Session, users: 
 
     codes = [r["code"] for r in check_export(db_session, art, ver, "client")]
     assert "number_without_source" in codes
-    # 内部版不做数字门禁（只作为内部复核件）
-    assert "number_without_source" not in [r["code"] for r in check_export(db_session, art, ver, "internal")]
+    # 内部版不拦截，但按 client_only 记录告警，便于内部复核时提示
+    internal = {r["code"]: r for r in check_export(db_session, art, ver, "internal")}
+    assert internal.get("number_without_source", {}).get("severity") == "client_only"
 
 
 def test_complete_numbers_pass_number_gate(db_session: Session, users: dict[str, User]) -> None:

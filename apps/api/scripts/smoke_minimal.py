@@ -142,6 +142,7 @@ def main() -> int:
                 "semantic_version": "v0.1",
                 "gate": "draft_only",
                 "idempotency_key": f"smoke-{unit}-{uuid.uuid4().hex[:8]}",
+                "run_kind": "smoke",
             },
         )
         if run.status_code not in (200, 201):

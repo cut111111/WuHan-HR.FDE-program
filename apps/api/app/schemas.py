@@ -421,6 +421,9 @@ class AgentRunCreate(BaseModel):
     idempotency_key: str = Field(default="", max_length=80)
     # 可选：单次运行覆盖该单元的 reasoning_effort（只用于校准对比，默认按单元配置）
     reasoning_effort: Literal["low", "medium", "high"] | None = None
+    # 运行性质与链路批次：冒烟/守卫/重试/测试不计入“合格完整链路”
+    run_kind: Literal["chain", "smoke", "guard", "retry", "test", "unknown"] = "unknown"
+    chain_id: str | None = Field(default=None, max_length=64)
 
 
 class AgentRunOut(ORMModel):
@@ -452,6 +455,8 @@ class AgentRunOut(ORMModel):
     pending_evidence_count: int = 0
     retry_count: int = 0
     manual_review_note: str = ""
+    run_kind: str = "unknown"
+    chain_id: str | None = None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -507,8 +512,13 @@ class EvaluationSummary(BaseModel):
     rows: list[EvaluationRow]
     total_runs: int
     succeeded_runs: int
-    m4_eval_min_runs: int
-    m4_hint: bool
+    # 合格完整链路：同一 chain_id 下 A1–A8 全部 succeeded 的不同链路数
+    qualified_chains: int
+    chain_target: int = 3
+    m4_ready: bool = False
+    chain_shortfall: int = 3
+    # 不计入评估门槛的运行数，按 run_kind 分桶
+    excluded_by_kind: dict[str, int] = {}
     price_label: str
     note: str
 

@@ -207,8 +207,12 @@ export interface EvaluationSummary {
   rows: EvaluationRow[];
   total_runs: number;
   succeeded_runs: number;
-  m4_eval_min_runs: number;
-  m4_hint: boolean;
+  // 合格完整链路：不同 chain_id 下 A1–A8 全部成功的链路数
+  qualified_chains: number;
+  chain_target: number;
+  m4_ready: boolean;
+  chain_shortfall: number;
+  excluded_by_kind: Record<string, number>;
   price_label: string;
   note: string;
 }

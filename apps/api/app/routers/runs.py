@@ -57,6 +57,8 @@ def create_run(
         status="queued",
         idempotency_key=key,
         reasoning_effort=payload.reasoning_effort or "",
+        run_kind=payload.run_kind,
+        chain_id=payload.chain_id,
         created_by=user.id,
     )
     db.add(run)

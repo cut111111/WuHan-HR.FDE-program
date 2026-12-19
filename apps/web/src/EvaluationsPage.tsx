@@ -38,10 +38,21 @@ export function EvaluationsPage() {
 
       {err && <div className="alert error">{err}</div>}
 
-      {data?.m4_hint && (
-        <div className="alert warn">
-          累计成功脱敏运行 {data.succeeded_runs} 次，已达到 {data.m4_eval_min_runs} 次评估门槛：可评估是否切 MiniMax-M4（系统不会自动切换）。
+      {data && (
+        <div className={data.m4_ready ? "alert warn" : "alert info"}>
+          {data.m4_ready
+            ? `合格完整链路 ${data.qualified_chains}/${data.chain_target}：可做 MiniMax-M3.1-Flash 与 MiniMax-M4 同输入 A/B（只比 A3/A6/A7），系统不会自动切换模型。`
+            : `合格完整链路 ${data.qualified_chains}/${data.chain_target}，还差 ${data.chain_shortfall} 条（需不同脱敏样本的完整 A1→A8 链路 + 人工抽样结论）。冒烟 / 守卫 / 重试 / 单单元校准不计入门槛。`}
         </div>
+      )}
+
+      {data && Object.keys(data.excluded_by_kind).length > 0 && (
+        <p className="muted small">
+          不计入链路统计的运行：
+          {Object.entries(data.excluded_by_kind)
+            .map(([k, v]) => `${k} ${v} 次`)
+            .join("；")}
+        </p>
       )}
 
       {!data ? (

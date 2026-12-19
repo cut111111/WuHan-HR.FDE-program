@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import pii
-from .models import Artifact, ArtifactVersion, EvidenceCard
+from .models import Artifact, ArtifactVersion, CaseCard, EvidenceCard
 
 CLIENT_ALLOWED_AUTH = {"client_approved", "public"}
 
@@ -91,6 +91,26 @@ def check_export(
                     f"证据卡授权不足：{', '.join(weak[:5])}",
                 )
             )
+
+        # 案例卡效果数字必须带基线来源，否则不得进入客户版
+        if artifact.kind == "A7_case":
+            case_id = (version.content_json or {}).get("case_card_id")
+            card = db.get(CaseCard, case_id) if case_id else None
+            if card is not None and (card.effect_metric or "").strip():
+                numbers = {
+                    "baseline_value": card.baseline_value,
+                    "baseline_source": card.baseline_source,
+                    "after_value": card.after_value,
+                    "number_source": card.number_source,
+                }
+                missing_numbers = [k for k, v in numbers.items() if not (v or "").strip()]
+                if missing_numbers:
+                    reasons.append(
+                        _reason(
+                            "number_without_source",
+                            "效果数字缺少基线或来源（" + "、".join(missing_numbers) + "），不得进入客户版",
+                        )
+                    )
 
     findings = pii.scan(version.content_md or "")
     if findings:

@@ -139,17 +139,35 @@ def test_file_upload_sha_and_unsupported(client: TestClient) -> None:
     assert body["parse_status"] == "text"
     assert len(body["sha256"]) == 64
 
+    # PDF 已接入文本层：有文本层判为 pdf（扫描件会判 needs_ocr），docx 仍为 unsupported
+    from tests.test_pdf_a1 import make_pdf
+
     pdf = client.post(
         "/files",
         data={"enterprise_id": ent["id"]},
-        files={"upload": ("合同.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        files={
+            "upload": (
+                "合同.pdf",
+                make_pdf(["Contract terms are reviewed by the delivery lead."]),
+                "application/pdf",
+            )
+        },
         headers=consultant,
     )
     assert pdf.status_code == 201
-    assert pdf.json()["parse_status"] == "unsupported"
+    assert pdf.json()["parse_status"] == "pdf"
+
+    docx = client.post(
+        "/files",
+        data={"enterprise_id": ent["id"]},
+        files={"upload": ("说明.docx", b"PK\x03\x04fake", "application/msword")},
+        headers=consultant,
+    )
+    assert docx.status_code == 201
+    assert docx.json()["parse_status"] == "unsupported"
 
     listing = client.get(f"/files?enterprise_id={ent['id']}", headers=consultant).json()
-    assert len(listing) == 2
+    assert len(listing) == 3
 
     dl = client.get(f"/files/{body['id']}/download", headers=consultant)
     assert dl.status_code == 200

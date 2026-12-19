@@ -227,6 +227,7 @@ class CaseCardCreate(BaseModel):
     capability_ids: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
     authorization_status: AuthorizationStatus = "unknown"
+    sample_type: Literal["real", "synthetic", "structural", "unknown"] = "unknown"
     authorization_basis: str = ""
     extrapolation: str = ""
     exclusions: str = ""
@@ -255,6 +256,7 @@ class CaseCardUpdate(BaseModel):
     capability_ids: list[str] | None = None
     evidence_refs: list[str] | None = None
     authorization_status: AuthorizationStatus | None = None
+    sample_type: Literal["real", "synthetic", "structural", "unknown"] | None = None
     authorization_basis: str | None = None
     extrapolation: str | None = None
     exclusions: str | None = None
@@ -277,6 +279,7 @@ class CaseCardOut(ORMModel):
     after_value: str
     number_source: str
     authorization_status: str
+    sample_type: str = "unknown"
     authorization_basis: str
     extrapolation: str
     evidence_refs: list[Any]

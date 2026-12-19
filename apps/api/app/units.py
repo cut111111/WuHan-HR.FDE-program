@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import pii
+from .casetypes import partition_cases
 from .config import get_settings
 from .llm import LLMClient, LLMError, estimate_cost
 from .models import (
@@ -1181,6 +1182,7 @@ A6_SYSTEM = """你是企业 AI 方案包组装器。只能使用给定需求摘�
 3) 不得使用能力台账中标注的禁用语；不得承诺结果、不得保证收益。
 4) 未授权对外的案例不得出现；只能从给定案例清单中选择。
 5) 明确写出边界与不做什么（boundaries）。
+6) 合成样本（synthetic）、结构样本（structural）不得作为「可引用案例」出现；没有真实已授权案例时，「可引用案例」直接写「暂无已授权可对外案例」。
 输出格式：{"title":"","problem":"","approach":"","scenario_plan":[{"scenario":"","capability":"","evidence_refs":[""]}],
 "case_refs":[""],"risks":"","boundaries":"","next_steps":""}"""
 
@@ -1229,7 +1231,7 @@ def run_a6(
 
     cards = _approved_cards(db, enterprise_id, input_refs)
     caps = list(db.scalars(select(CapabilityItem).where(CapabilityItem.deleted_at.is_(None))))
-    cases = list(
+    cases_all = list(
         db.scalars(
             select(CaseCard).where(
                 CaseCard.deleted_at.is_(None),
@@ -1237,6 +1239,8 @@ def run_a6(
             )
         )
     )
+    # 硬规则：合成/结构样本不得进入「可引用案例」——生成层直接剔除，不给模型看到
+    cases, sample_cases = partition_cases(cases_all)
     forbidden: list[str] = []
     for c in caps:
         forbidden.extend([str(p).strip() for p in (c.forbidden_phrases or []) if str(p).strip()])
@@ -1289,6 +1293,14 @@ def run_a6(
             }
         )
     chosen_cases = [case_keys[k] for k in (body.get("case_refs") or []) if k in case_keys]
+    if sample_cases:
+        flags.append(
+            {
+                "code": "sample_case_excluded",
+                "message": "合成/结构样本不得进入可引用案例，已从候选池剔除："
+                + "、".join((c.code or c.title)[:20] for c in sample_cases[:5]),
+            }
+        )
 
     fields = {
         "title": str(body.get("title", "")).strip() or "AI 场景方案包（草稿）",
@@ -1363,6 +1375,7 @@ def run_a6(
         content_json={
             "sections": {**fields, "scenario_plan": plan},
             "case_refs": [c.code or c.id for c in chosen_cases],
+            "excluded_sample_cases": [c.code or c.title for c in sample_cases],
             "forbidden_removed": removed,
             "source_ranking_artifact": a5[0].id,
             "source_ranking_version": a5[0].current_version,

@@ -11,9 +11,68 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import pii
+from .casetypes import SAMPLE_MARKERS, is_sample_case
 from .models import Artifact, ArtifactVersion, CapabilityItem, CaseCard, EvidenceCard
 
 CLIENT_ALLOWED_AUTH = {"client_approved", "public"}
+
+REFERENCE_HEADING = "可引用案例"
+
+
+def _sample_case_hits(db: Session, artifact: Artifact, version: ArtifactVersion) -> list[str]:
+    """结构/合成样本进入「可引用案例」即拦。
+
+    两条来源：
+    1) content_json 里引用的案例卡是样本（case_refs / case_card_id / basis.case_card_ids）；
+    2) 「可引用案例」小节正文出现样本标识字样（防模型改写绕过 case_refs）。
+    """
+    if artifact.kind not in {"A6_package", "A7_case", "A8_leads"}:
+        return []
+    data = version.content_json or {}
+    refs: list[str] = []
+    refs.extend(str(x) for x in (data.get("case_refs") or []))
+    if data.get("case_card_id"):
+        refs.append(str(data["case_card_id"]))
+    refs.extend(str(x) for x in ((data.get("basis") or {}).get("case_card_ids") or []))
+    refs = [r for r in refs if r.strip()]
+
+    hits: list[str] = []
+    if refs:
+        cards = list(
+            db.scalars(
+                select(CaseCard).where(
+                    CaseCard.deleted_at.is_(None),
+                    (CaseCard.code.in_(refs)) | (CaseCard.id.in_(refs)),
+                )
+            )
+        )
+        for card in cards:
+            if is_sample_case(card):
+                hits.append(card.code or card.title or card.id)
+
+    section = _reference_section(version.content_md or "")
+    if section:
+        for marker in SAMPLE_MARKERS:
+            if marker and marker in section:
+                hits.append(f"正文含样本标识「{marker}」")
+                break
+    return sorted(set(hits))
+
+
+def _reference_section(md: str) -> str:
+    """取出「可引用案例」小节正文（到下一个二级标题为止）。"""
+    lines = md.splitlines()
+    collected: list[str] = []
+    inside = False
+    for line in lines:
+        if line.strip().startswith("## "):
+            if inside:
+                break
+            inside = REFERENCE_HEADING in line
+            continue
+        if inside:
+            collected.append(line)
+    return "\n".join(collected).strip()
 
 
 def _reason(code: str, message: str, severity: str = "block") -> dict:
@@ -197,6 +256,16 @@ def check_export(
                         severity="client_only",
                     )
                 )
+
+    # 结构样本 / 合成样本不得进入「可引用案例」：生成层已过滤，这里再兜一次（内部版也拦）
+    sample_hits = _sample_case_hits(db, artifact, version)
+    if sample_hits:
+        reasons.append(
+            _reason(
+                "sample_case_in_referencable",
+                "合成/结构样本不得作为可引用案例：" + "、".join(sample_hits[:5]),
+            )
+        )
 
     # 禁用语：能力台账里明确不许说的话，出现即硬拦（内部版、客户版都拦）
     text_all = (version.content_md or "") + "\n" + json.dumps(version.content_json or {}, ensure_ascii=False)

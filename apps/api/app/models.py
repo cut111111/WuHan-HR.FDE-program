@@ -156,6 +156,8 @@ class CaseCard(TimestampMixin, Base):
     capability_ids: Mapped[list] = mapped_column(JSON, default=list)
     evidence_refs: Mapped[list] = mapped_column(JSON, default=list)
     authorization_status: Mapped[str] = mapped_column(String(60), default="unknown")
+    # real | synthetic | structural | unknown；synthetic/structural 不得进入可引用案例
+    sample_type: Mapped[str] = mapped_column(String(20), default="unknown")
     authorization_basis: Mapped[str] = mapped_column(String(200), default="")
     extrapolation: Mapped[str] = mapped_column(Text, default="")
     exclusions: Mapped[str] = mapped_column(Text, default="")

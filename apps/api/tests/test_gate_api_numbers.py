@@ -126,8 +126,10 @@ def test_manual_a7_artifact_cannot_bypass_number_gate(client: TestClient, users)
         code="CASE-API-2",
         numbers={
             "baseline_value": "40 小时/月",
-            "baseline_source": "客户自述（合成脱敏样本）",
-            "number_source": "验收单（合成脱敏样本）",
+            "baseline_source": "客户台账",
+            "number_source": "客户验收单",
+            # 本条验证的是缺源数字门禁，不掺样本案例规则
+            "sample_type": "real",
         },
     )
     full_art = client.post(

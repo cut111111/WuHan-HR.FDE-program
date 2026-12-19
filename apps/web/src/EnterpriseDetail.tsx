@@ -8,13 +8,25 @@ import type {
   EnterpriseDetail as Detail,
   EvidenceCard,
   FileItem,
+  Unit,
   User,
 } from "./types";
 import { Shell } from "./App";
 import { AuthBadge, AuthSelect, StatusBadge, statusText } from "./ui";
 import { CapabilityPanel, CasePanel, EvidencePanel, WorksheetPanel } from "./paperConfigs";
+import { PipelinePanel } from "./PipelinePanel";
 
-const TABS = ["概览", "文件", "证据卡", "工件与摘要", "案例卡", "能力台账", "企业底稿", "运行记录"] as const;
+const TABS = [
+  "概览",
+  "文件",
+  "证据卡",
+  "工件与摘要",
+  "单元流水线",
+  "案例卡",
+  "能力台账",
+  "企业底稿",
+  "运行记录",
+] as const;
 type Tab = (typeof TABS)[number];
 
 const TERMINAL = new Set(["succeeded", "needs_configuration", "failed"]);
@@ -131,7 +143,7 @@ export function EnterpriseDetail() {
     await load();
   }
 
-  async function runUnit(unit: "A1" | "A3" | "A7") {
+  async function runUnit(unit: Unit, fileIds?: string[]) {
     if (!detail) return;
     setBusy(true);
     setError("");
@@ -141,6 +153,7 @@ export function EnterpriseDetail() {
       const run = await api.post<AgentRun>("/agent-runs", {
         enterprise_id: detail.enterprise.id,
         unit,
+        input_refs: fileIds ?? [],
         idempotency_key: `${unit}-${Date.now()}`,
       });
       setRunNote({ unit, status: run.status, text: `已提交（${statusText(run.status)}），等待 Worker…` });
@@ -256,7 +269,7 @@ export function EnterpriseDetail() {
           </p>
         </div>
         <div className="run-actions">
-          {(["A1", "A3", "A7"] as const).map((u) => (
+          {(["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"] as Unit[]).map((u) => (
             <button key={u} className="primary ghost" disabled={busy} onClick={() => void runUnit(u)}>
               运行 {u}
             </button>
@@ -507,6 +520,21 @@ export function EnterpriseDetail() {
         </>
       )}
 
+      {tab === "单元流水线" && (
+        <PipelinePanel
+          enterpriseId={ent.id}
+          files={detail.files}
+          canWrite={me?.role === "admin" || me?.role === "consultant"}
+          onRun={async (unit, fileIds) => {
+            await runUnit(unit, fileIds);
+          }}
+          onOpenArtifact={(artifactId) => {
+            void openArtifact(artifactId);
+            setTab("工件与摘要");
+          }}
+        />
+      )}
+
       {tab === "案例卡" && (
         <CasePanel
           enterpriseId={ent.id}
@@ -555,7 +583,7 @@ export function EnterpriseDetail() {
                     <td className="small">{r.finish_reason || "—"}</td>
                     <td className="small">
                       {r.usage
-                        ? `${r.usage.input_tokens ?? "未知"} / ${r.usage.cached_input_tokens ?? "未知"} / ${
+                        ? `${r.usage.input_tokens ?? "未知"} / ${r.usage.cached_tokens ?? "未知"} / ${
                             r.usage.output_tokens ?? "未知"
                           }`
                         : "未知"}

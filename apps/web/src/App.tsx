@@ -11,6 +11,7 @@ import { api, ApiError, clearToken, getToken, reasonText, setToken } from "./api
 import type { Enterprise, HealthReport, User } from "./types";
 import { EnterpriseDetail } from "./EnterpriseDetail";
 import { ExportsPage } from "./ExportsPage";
+import { EvaluationsPage } from "./EvaluationsPage";
 import "./styles.css";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -86,6 +87,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         </Link>
         <nav>
           <Link to="/">企业</Link>
+          <Link to="/evaluations">运行评测</Link>
           <Link to="/exports">导出历史</Link>
           <Link to="/health">系统健康</Link>
         </nav>
@@ -289,6 +291,14 @@ export default function App() {
           element={
             <RequireAuth>
               <HealthPage />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/evaluations"
+          element={
+            <RequireAuth>
+              <EvaluationsPage />
             </RequireAuth>
           }
         />

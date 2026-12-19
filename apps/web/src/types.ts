@@ -169,16 +169,58 @@ export interface AgentRun {
   finish_reason?: string;
   usage?: {
     input_tokens: number | null;
-    cached_input_tokens: number | null;
+    cached_tokens: number | null;
     output_tokens: number | null;
-    total_tokens: number | null;
   };
   duration_ms?: number;
   quote_hit_rate?: number | null;
   dropped_quote_count?: number;
   pending_evidence_count?: number;
   retry_count?: number;
+  manual_review_note?: string;
   created_at: string;
+}
+
+export type Unit = "A1" | "A2" | "A3" | "A4" | "A5" | "A6" | "A7" | "A8";
+
+export interface EvaluationRow {
+  unit: string;
+  model: string;
+  reasoning_effort: string;
+  semantic_version: string;
+  runs: number;
+  succeeded: number;
+  success_rate: number;
+  avg_quote_hit_rate: number | null;
+  dropped_total: number;
+  pending_total: number;
+  avg_duration_ms: number;
+  input_tokens: number | null;
+  cached_tokens: number | null;
+  output_tokens: number | null;
+  estimated_cost_cny: number | null;
+  manual_reviews: number;
+  manual_notes: string[];
+}
+
+export interface EvaluationSummary {
+  rows: EvaluationRow[];
+  total_runs: number;
+  succeeded_runs: number;
+  m4_eval_min_runs: number;
+  m4_hint: boolean;
+  price_label: string;
+  note: string;
+}
+
+export interface RankingWeights {
+  id?: string;
+  enterprise_id?: string;
+  project_id?: string | null;
+  version: number;
+  weights: Record<string, number>;
+  note?: string;
+  created_at?: string;
 }
 
 export interface ExportRecord {

@@ -61,6 +61,22 @@ export const api = {
   upload: <T>(path: string, form: FormData) => request<T>(path, { method: "POST", body: form }),
 };
 
+/** 下载 CSV（带 Bearer Token，直接走后端鉴权，不走匿名链接）。 */
+export async function downloadCsv(path: string, filename: string): Promise<void> {
+  const token = getToken();
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const resp = await fetch(`${BASE}${path}`, { headers });
+  if (!resp.ok) throw new ApiError(resp.status, await resp.text());
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export function reasonText(detail: unknown): string {
   if (!detail) return "操作失败";
   if (typeof detail === "string") return detail;

@@ -103,8 +103,10 @@ export function EnterpriseDetail() {
       const res = await api.upload<FileItem>("/files", form);
       setNotice(
         res.parse_status === "unsupported"
-          ? `已上传，但 ${res.filename} 的格式本阶段不支持解析（PDF/音频/Office 明确返回 unsupported）`
-          : `已上传 ${res.filename}（SHA256 ${res.sha256.slice(0, 12)}…）`
+          ? `已上传，但 ${res.filename} 的格式本阶段不支持解析（音频/Office 明确返回 unsupported）`
+          : res.parse_status === "needs_ocr"
+            ? `已上传 ${res.filename}，但未检测到文本层（疑似扫描件），需 OCR 后才能抽取证据`
+            : `已上传 ${res.filename}（SHA256 ${res.sha256.slice(0, 12)}…）`
       );
       await load();
     } catch (err) {
@@ -351,7 +353,7 @@ export function EnterpriseDetail() {
               }}
             />
             <span className="muted small">
-              支持 txt / md / csv；PDF 与音频本阶段返回 unsupported。真实客户资料请先到「资料接入」登记脱敏与授权
+              支持 txt / md / csv / PDF（PDF 需有文本层，扫描件会标为「需 OCR」）；音频与 Office 本阶段返回 unsupported。真实客户资料请先到「资料接入」登记脱敏与授权
             </span>
           </div>
           {detail.files.length === 0 ? (
@@ -374,8 +376,18 @@ export function EnterpriseDetail() {
                     <td>{(f.size_bytes / 1024).toFixed(1)} KB</td>
                     <td className="mono small">{f.sha256.slice(0, 12)}…</td>
                     <td>
-                      <span className={`badge ${f.parse_status === "text" ? "ok" : "warn"}`}>
-                        {f.parse_status === "text" ? "可解析" : "未接通"}
+                      <span
+                        className={`badge ${
+                          f.parse_status === "text" || f.parse_status === "pdf" ? "ok" : "warn"
+                        }`}
+                      >
+                        {f.parse_status === "text"
+                          ? "可解析"
+                          : f.parse_status === "pdf"
+                            ? "可解析（PDF）"
+                            : f.parse_status === "needs_ocr"
+                              ? "需 OCR"
+                              : "未接通"}
                       </span>
                     </td>
                     <td>

@@ -18,6 +18,38 @@ try {
 }
 
 Write-Host ""
+Write-Host "=== Docker 健康监测（只记录，不自动重启）===" -ForegroundColor Cyan
+$latest = Join-Path $runDir "docker-health-latest.json"
+$healthLog = Join-Path $runDir "docker-health.log"
+if (Test-Path $latest) {
+    try {
+        $h = Get-Content $latest -Raw -Encoding utf8 | ConvertFrom-Json
+        $color = if ($h.engine -eq "up") { "Green" } else { "Red" }
+        Write-Host ("最近采样：{0}｜引擎 {1}｜开机自启 {2}" -f $h.at, $h.engine, $h.docker_autostart) -ForegroundColor $color
+        foreach ($c in $h.containers) {
+            $cc = if ($c.health -in @("healthy", "up_no_healthcheck")) { "Green" } else { "Yellow" }
+            Write-Host ("  {0,-22} {1}" -f $c.name, $c.health) -ForegroundColor $cc
+        }
+        if ($h.events -and $h.events.Count -gt 0) {
+            foreach ($e in $h.events) { Write-Host ("  事件：{0}" -f ($e | ConvertTo-Json -Compress)) -ForegroundColor Yellow }
+        }
+    } catch {
+        Write-Host "健康采样文件读取失败：$($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    if (Test-Path $healthLog) {
+        $evts = @(Get-Content $healthLog -Encoding utf8 -Tail 200 | Where-Object { $_ -match '"kind":"event"' })
+        if ($evts.Count -gt 0) {
+            Write-Host ("  历史异常事件 {0} 条，最近 3 条：" -f $evts.Count) -ForegroundColor Yellow
+            $evts | Select-Object -Last 3 | ForEach-Object { Write-Host ("    " + $_) }
+        } else {
+            Write-Host "  历史无异常事件" -ForegroundColor Green
+        }
+    }
+} else {
+    Write-Host "尚无采样：先跑 scripts\\docker-health-monitor.ps1" -ForegroundColor Yellow
+}
+
+Write-Host ""
 Write-Host "=== API 健康 ===" -ForegroundColor Cyan
 try {
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 5

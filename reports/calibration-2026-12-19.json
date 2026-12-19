@@ -1,0 +1,205 @@
+{
+  "generated_at": "2026-12-19T17:55:49.371466+08:00",
+  "sample": "calibration_chenhai_20261219.txt",
+  "enterprise_id": "002a11ed5bbb43fe9461aa86d1a266d1",
+  "project_id": "2e930270e5564c2691dcd42d317bfa4b",
+  "model": "MiniMax-M3.1-Flash",
+  "runs": [
+    {
+      "run_id": "f33dc4cbb85b4be196e286eb5da2aa95",
+      "unit": "A1",
+      "status": "succeeded",
+      "model": "MiniMax-M3.1-Flash",
+      "reasoning_effort": "low",
+      "max_completion_tokens": 8000,
+      "finish_reason": "stop",
+      "duration_ms": 11046,
+      "usage": {
+        "input_tokens": 734,
+        "cached_input_tokens": 128,
+        "output_tokens": 1049,
+        "total_tokens": 1783
+      },
+      "cost_cny_estimated": 0.0048148,
+      "cost_note": "估算，以账单为准",
+      "quote_hit_rate": 1.0,
+      "dropped_quote_not_found": 0,
+      "pending_evidence": 0,
+      "retry_count": 0,
+      "flags": [],
+      "artifact_id": "8937c398cea1498ab423fb60808e2c44",
+      "authorization_status": "internal_only"
+    },
+    {
+      "run_id": "cc534315569e41e2a41e3f9602549ca9",
+      "unit": "A1",
+      "status": "succeeded",
+      "model": "MiniMax-M3.1-Flash",
+      "reasoning_effort": "medium",
+      "max_completion_tokens": 8000,
+      "finish_reason": "stop",
+      "duration_ms": 19265,
+      "usage": {
+        "input_tokens": 734,
+        "cached_input_tokens": 128,
+        "output_tokens": 1704,
+        "total_tokens": 2438
+      },
+      "cost_cny_estimated": 0.0074348,
+      "cost_note": "估算，以账单为准",
+      "quote_hit_rate": 1.0,
+      "dropped_quote_not_found": 0,
+      "pending_evidence": 0,
+      "retry_count": 0,
+      "flags": [],
+      "artifact_id": "9b20c8ed9aaf45198d9e8c394e3283fe",
+      "authorization_status": "internal_only"
+    },
+    {
+      "run_id": "3b558e53b77f426eaf06835d51de11ea",
+      "unit": "A3",
+      "status": "succeeded",
+      "model": "MiniMax-M3.1-Flash",
+      "reasoning_effort": "medium",
+      "max_completion_tokens": 12000,
+      "finish_reason": "stop",
+      "duration_ms": 9875,
+      "usage": {
+        "input_tokens": 990,
+        "cached_input_tokens": 0,
+        "output_tokens": 922,
+        "total_tokens": 1912
+      },
+      "cost_cny_estimated": 0.004678,
+      "cost_note": "估算，以账单为准",
+      "quote_hit_rate": null,
+      "dropped_quote_not_found": 0,
+      "pending_evidence": 2,
+      "retry_count": 0,
+      "flags": [
+        "has_pending_evidence"
+      ],
+      "artifact_id": "ceaba21cb22c417eb3da23921a26662f",
+      "authorization_status": "internal_only"
+    },
+    {
+      "run_id": "0656fadf11dc4bae900a246e932f1417",
+      "unit": "A7",
+      "status": "succeeded",
+      "model": "MiniMax-M3.1-Flash",
+      "reasoning_effort": "medium",
+      "max_completion_tokens": 12000,
+      "finish_reason": "stop",
+      "duration_ms": 13561,
+      "usage": {
+        "input_tokens": 924,
+        "cached_input_tokens": 128,
+        "output_tokens": 1915,
+        "total_tokens": 2839
+      },
+      "cost_cny_estimated": 0.0084688,
+      "cost_note": "估算，以账单为准",
+      "quote_hit_rate": null,
+      "dropped_quote_not_found": 0,
+      "pending_evidence": 0,
+      "retry_count": 0,
+      "flags": [
+        "dropped_invalid_evidence_refs"
+      ],
+      "artifact_id": "e495e603c8dc4e188bf8ef0df6f1b09a",
+      "authorization_status": "internal_only"
+    }
+  ],
+  "exports": [
+    {
+      "unit": "A3",
+      "artifact_id": "ceaba21cb22c417eb3da23921a26662f",
+      "internal_status": 200,
+      "client_status": 409,
+      "client_codes": [
+        "unauthorized_case",
+        "unauthorized_evidence"
+      ],
+      "authorization_status": "internal_only"
+    },
+    {
+      "unit": "A7",
+      "artifact_id": "e495e603c8dc4e188bf8ef0df6f1b09a",
+      "internal_status": 200,
+      "client_status": 409,
+      "client_codes": [
+        "unauthorized_case",
+        "unauthorized_evidence"
+      ],
+      "authorization_status": "internal_only"
+    },
+    {
+      "unit": "manual_no_evidence",
+      "artifact_id": "ef7e99d14e864bbdb89e4f83118d445e",
+      "internal_status": 409,
+      "client_status": null,
+      "client_codes": [
+        "no_evidence"
+      ],
+      "authorization_status": "internal_only"
+    }
+  ],
+  "checks": [
+    {
+      "name": "样本上传到 RustFS",
+      "ok": true,
+      "detail": "sha=b1bd395c7ac4 parse=text"
+    },
+    {
+      "name": "A1 入队 queued",
+      "ok": true,
+      "detail": "run_id=f33dc4cb"
+    },
+    {
+      "name": "A1 入队 queued",
+      "ok": true,
+      "detail": "run_id=cc534315"
+    },
+    {
+      "name": "A1 low 产出证据卡",
+      "ok": true,
+      "detail": "cards=7"
+    },
+    {
+      "name": "A1 medium 产出证据卡",
+      "ok": true,
+      "detail": "cards=7"
+    },
+    {
+      "name": "A3 入队 queued",
+      "ok": true,
+      "detail": "run_id=3b558e53"
+    },
+    {
+      "name": "A7 入队 queued",
+      "ok": true,
+      "detail": "run_id=0656fadf"
+    },
+    {
+      "name": "A3 内部版导出",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "A7 内部版导出",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "无证据结论被门禁拦截",
+      "ok": true,
+      "detail": "status=409 codes=['no_evidence']"
+    },
+    {
+      "name": "导出历史有记录",
+      "ok": true,
+      "detail": "records=5"
+    }
+  ],
+  "semantic_version": "v0.1"
+}

@@ -1,0 +1,59 @@
+{
+  "note": "打分完成后再看",
+  "mapping": [
+    {
+      "chain_id": "chain-20261219-calibration",
+      "unit": "A3",
+      "候选A": "MiniMax-M3.1-Flash",
+      "候选B": "MiniMax-M4"
+    },
+    {
+      "chain_id": "chain-20261219-calibration",
+      "unit": "A6",
+      "候选A": "MiniMax-M3.1-Flash",
+      "候选B": "MiniMax-M4"
+    },
+    {
+      "chain_id": "chain-20261219-calibration",
+      "unit": "A7",
+      "候选A": "MiniMax-M4",
+      "候选B": "MiniMax-M3.1-Flash"
+    },
+    {
+      "chain_id": "chain-20261219-235439-sparse",
+      "unit": "A3",
+      "候选A": "MiniMax-M3.1-Flash",
+      "候选B": "MiniMax-M4"
+    },
+    {
+      "chain_id": "chain-20261219-235439-sparse",
+      "unit": "A6",
+      "候选A": "MiniMax-M3.1-Flash",
+      "候选B": "MiniMax-M4"
+    },
+    {
+      "chain_id": "chain-20261219-235439-sparse",
+      "unit": "A7",
+      "候选A": "MiniMax-M4",
+      "候选B": "MiniMax-M3.1-Flash"
+    },
+    {
+      "chain_id": "chain-20261219-235635-conflict",
+      "unit": "A3",
+      "候选A": "MiniMax-M4",
+      "候选B": "MiniMax-M3.1-Flash"
+    },
+    {
+      "chain_id": "chain-20261219-235635-conflict",
+      "unit": "A6",
+      "候选A": "MiniMax-M3.1-Flash",
+      "候选B": "MiniMax-M4"
+    },
+    {
+      "chain_id": "chain-20261219-235635-conflict",
+      "unit": "A7",
+      "候选A": "MiniMax-M3.1-Flash",
+      "候选B": "MiniMax-M4"
+    }
+  ]
+}

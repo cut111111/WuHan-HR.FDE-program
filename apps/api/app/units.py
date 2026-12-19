@@ -382,6 +382,7 @@ def run_a3(
     run_id: str | None = None,
     effort: str | None = None,
     max_completion_tokens: int | None = None,
+    model: str | None = None,
 ) -> UnitResult:
     if not get_settings().llm_configured:
         raise RuntimeError("needs_configuration")
@@ -403,7 +404,7 @@ def run_a3(
         f"[{c.id}] 结论：{c.conclusion}\n原文：{c.quote}\n来源：{c.source_file}\n授权：{c.authorization_status}"
         for c in cards
     )
-    client = LLMClient()
+    client = LLMClient(model=model)
     settings = get_settings()
     data, meta = client.complete_json(
         A3_SYSTEM,
@@ -492,6 +493,7 @@ def run_a7(
     run_id: str | None = None,
     effort: str | None = None,
     max_completion_tokens: int | None = None,
+    model: str | None = None,
 ) -> UnitResult:
     if not get_settings().llm_configured:
         raise RuntimeError("needs_configuration")
@@ -519,7 +521,7 @@ def run_a7(
     ev_txt = "\n".join(
         f"[{c.id}] {c.conclusion}\n原文：{c.quote}\n授权：{c.authorization_status}" for c in cards
     )
-    client = LLMClient()
+    client = LLMClient(model=model)
     settings = get_settings()
     data, meta = client.complete_json(
         A7_SYSTEM,
@@ -1217,6 +1219,7 @@ def run_a6(
     run_id: str | None = None,
     effort: str | None = None,
     max_completion_tokens: int | None = None,
+    model: str | None = None,
 ) -> UnitResult:
     settings = get_settings()
     if not settings.llm_configured:
@@ -1265,7 +1268,7 @@ def run_a6(
         or "（无已授权案例卡）"
     )
 
-    data, meta = LLMClient().complete_json(
+    data, meta = LLMClient(model=model).complete_json(
         A6_SYSTEM,
         f"企业：{enterprise_id}\n\n需求摘要：\n{a3_txt}\n\n场景排序：\n{a5_txt}\n\n"
         f"能力台账（禁用语：{'、'.join(forbidden) or '无'}）：\n{cap_txt}\n\n已授权案例：\n{case_txt}\n\n"

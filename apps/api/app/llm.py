@@ -124,12 +124,14 @@ def estimate_cost(usage: dict) -> dict | None:
 class LLMClient:
     """一次实例可复用；每次调用显式传 effort 与输出上限。"""
 
-    def __init__(self) -> None:
+    def __init__(self, model: str | None = None) -> None:
         self.settings = get_settings()
+        # 仅用于 A/B 影子对比：显式指定模型名，不改变默认配置
+        self.model = (model or "").strip() or None
 
     def _payload(self, system: str, user: str, effort: str, max_completion_tokens: int) -> dict:
         return {
-            "model": self.settings.llm_model,
+            "model": self.model or self.settings.llm_model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},

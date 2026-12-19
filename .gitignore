@@ -1,0 +1,59 @@
+# ===== 密钥与本地配置（绝不入库）=====
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+secrets/
+.secrets/
+
+# ===== 本地数据（容器用命名卷，这里是人工导出的临时数据）=====
+data/
+local_data/
+exports/
+uploads/
+tmp/
+*.sqlite
+*.sqlite3
+*.db
+
+# ===== 日志 =====
+logs/
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ===== Python =====
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ===== Node =====
+node_modules/
+dist/
+build/
+.next/
+.vite/
+coverage/
+*.tsbuildinfo
+
+# ===== 编辑器 / 系统 =====
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== 真实业务素材（只允许脱敏样本入库）=====
+samples/real/
+samples/private/

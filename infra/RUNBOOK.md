@@ -79,13 +79,34 @@ docker compose restart object-store
 
 ### 5.1 PostgreSQL 逻辑备份（推荐）
 
+> **不要用 `pg_dump ... > file.dump` 或 `Out-File`。** Windows PowerShell 重定向按文本处理
+> （默认 UTF-16LE），会把二进制 dump 写坏，恢复时报 "input file does not appear to be a valid archive"。
+> 正确做法：**容器内 `-f` 写文件 → `docker cp` 拷回主机**，全程二进制安全。
+
 ```powershell
 cd D:\dev\hr-fde-workbench
-$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 New-Item -ItemType Directory -Force -Path .\backup | Out-Null
-docker compose exec -T postgres pg_dump -U hrfde_app -d hrfde -Fc > ".\backup\hrfde-$stamp.dump"
-Get-Item ".\backup\hrfde-$stamp.dump" | Select-Object Name, Length
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$tmp   = "/tmp/hrfde-$stamp.dump"
+
+# 1) 容器内生成自定义格式 dump（-Fc）
+docker compose exec -T postgres pg_dump -U hrfde_app -d hrfde -Fc -f $tmp
+
+# 2) 拷回主机（docker cp 二进制安全）
+docker cp "hrfde-postgres:$tmp" ".\backup\hrfde-$stamp.dump"
+
+# 3) 清理容器内临时文件
+docker compose exec -T postgres rm -f $tmp
+
+# 4) 校验：大小合理 + 能读出归档目录（--list 只读，不动数据）
+Get-Item ".\backup\hrfde-$stamp.dump" | Select-Object Name, Length, LastWriteTime
+docker cp ".\backup\hrfde-$stamp.dump" "hrfde-postgres:/tmp/verify-$stamp.dump"
+docker compose exec -T postgres pg_restore --list "/tmp/verify-$stamp.dump" | Select-Object -First 20
+docker compose exec -T postgres rm -f "/tmp/verify-$stamp.dump"
 ```
+
+预期：`pg_restore --list` 能列出 `Table` / `Sequence` / `SCHEMA` 条目。
+若报 "not a valid archive"，说明文件被文本重定向破坏，重做本步骤，**不要拿去恢复**。
 
 ### 5.2 对象存储备份（整卷打包）
 
@@ -114,8 +135,30 @@ docker compose start postgres
 
 ### 6.1 PostgreSQL 从逻辑备份
 
+> **恢复会覆盖目标库现有对象（`--clean`），执行前必须先按 5.1 备份当前库。**
+> 同样不要用 `< file` 把主机文件喂给容器命令——先 `docker cp` 进容器，再在容器内读文件。
+
 ```powershell
-docker compose exec -T postgres pg_restore -U hrfde_app -d hrfde --clean --if-exists -v < .\backup\hrfde-YYYYMMDD-HHmmss.dump
+cd D:\dev\hr-fde-workbench
+$dump = ".\backup\hrfde-YYYYMMDD-HHmmss.dump"
+
+# 1) 拷进容器
+docker cp $dump "hrfde-postgres:/tmp/restore.dump"
+
+# 2) 只读校验：先确认归档可读、对象清单符合预期
+docker compose exec -T postgres pg_restore --list /tmp/restore.dump | Select-Object -First 40
+
+# 3) 确认无误后再执行恢复（--clean 会 DROP 目标库已有对象；--no-owner 避免角色不存在报错）
+docker compose exec -T postgres pg_restore -U hrfde_app -d hrfde --clean --if-exists --no-owner -v /tmp/restore.dump
+
+# 4) 清理
+docker compose exec -T postgres rm -f /tmp/restore.dump
+```
+
+验证恢复结果（只读）：
+```powershell
+docker compose exec -T postgres psql -U hrfde_app -d hrfde -c "\dt"
+docker compose exec -T postgres psql -U hrfde_app -d hrfde -c "select count(*) from alembic_version;"
 ```
 
 ### 6.2 对象存储从整卷包恢复（高风险，先确认）

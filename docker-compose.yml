@@ -14,7 +14,8 @@ name: hrfde
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # 版本：PostgreSQL 16 (alpine)；digest 锁定，记录见 infra/IMAGE-LOCK.md
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     container_name: hrfde-postgres
     restart: unless-stopped
     environment:
@@ -40,7 +41,8 @@ services:
       - hrfde-net
 
   redis:
-    image: redis:7-alpine
+    # 版本：Redis 7 (alpine)；digest 锁定，记录见 infra/IMAGE-LOCK.md
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: hrfde-redis
     restart: unless-stopped
     environment:
@@ -61,9 +63,9 @@ services:
       - hrfde-net
 
   # S3 兼容对象存储：原始文件、转写、导出物
-  # 版本固定为 1.1.0，digest 见 infra/IMAGE-LOCK.md；禁止改成 latest
+  # 版本 RustFS 1.1.0；digest 锁定，记录见 infra/IMAGE-LOCK.md；禁止改成 latest
   object-store:
-    image: rustfs/rustfs:1.1.0
+    image: rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     container_name: hrfde-object-store
     restart: unless-stopped
     environment:

@@ -1,0 +1,21 @@
+# 统一换行符：本仓库为跨平台（Windows 主机 + Linux 容器）工程
+# 文本类文件一律 LF 入库、LF 检出，避免 .sh 脚本被 CRLF 破坏（sh: \r not found）
+*.sh   text eol=lf
+*.csv  text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.md   text eol=lf
+
+# Python / 前端源码同样固定 LF
+*.py   text eol=lf
+*.ts   text eol=lf
+*.tsx  text eol=lf
+*.json text eol=lf
+*.sql  text eol=lf
+
+# 二进制不进文本换行处理
+*.png  binary
+*.jpg  binary
+*.zip  binary
+*.gz   binary
+*.dump binary

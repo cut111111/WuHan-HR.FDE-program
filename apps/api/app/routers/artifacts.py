@@ -17,6 +17,7 @@ from ..models import (
     Artifact,
     ArtifactVersion,
     AuditLog,
+    CaseCard,
     Enterprise,
     ExportRecord,
     User,
@@ -79,10 +80,42 @@ def create_artifact(
     db: Session = Depends(get_db),
     user: User = Depends(write_user),
 ) -> Artifact:
-    """人工撰写草稿：不调用模型，仅登记人写内容，仍为 draft。"""
+    """人工撰写草稿：不调用模型，仅登记人写内容，仍为 draft。
+
+    人工工件同样要能被门禁核验：`content_json` 不接受任意注入，
+    只接受显式且已校验的关联字段（case_card_id / case_refs），避免用 manual 绕过校验。
+    """
     ent = db.get(Enterprise, payload.enterprise_id)
     if ent is None or ent.deleted_at is not None:
         raise HTTPException(status_code=404, detail="企业不存在")
+
+    content_json: dict = {"source": "manual"}
+
+    if payload.case_card_id:
+        case = db.get(CaseCard, payload.case_card_id)
+        if case is None or case.deleted_at is not None:
+            raise HTTPException(status_code=422, detail="case_card_id 不存在")
+        if case.enterprise_id != ent.id:
+            raise HTTPException(status_code=422, detail="case_card_id 不属于该企业")
+        content_json["case_card_id"] = case.id
+
+    if payload.case_refs:
+        resolved: list[str] = []
+        for ref in payload.case_refs:
+            case = db.get(CaseCard, ref) or db.scalar(
+                select(CaseCard).where(
+                    CaseCard.code == ref,
+                    CaseCard.enterprise_id == ent.id,
+                    CaseCard.deleted_at.is_(None),
+                )
+            )
+            if case is None or case.deleted_at is not None:
+                raise HTTPException(status_code=422, detail=f"case_ref 不存在：{ref}")
+            if case.enterprise_id != ent.id:
+                raise HTTPException(status_code=422, detail=f"case_ref 不属于该企业：{ref}")
+            resolved.append(case.code or case.id)
+        content_json["case_refs"] = resolved
+
     art = Artifact(
         enterprise_id=payload.enterprise_id,
         project_id=payload.project_id,
@@ -100,7 +133,7 @@ def create_artifact(
             artifact_id=art.id,
             version=1,
             content_md=payload.content_md,
-            content_json={"source": "manual"},
+            content_json=content_json,
             evidence_refs=payload.evidence_refs,
             created_by=user.id,
         )
@@ -199,7 +232,10 @@ def export_markdown(
     ver = _current_version(db, art)
 
     reasons = gates.check_export(db, art, ver, audience)
-    if reasons:
+    blocking = [r for r in reasons if audience == "client" or r.get("severity", "block") == "block"]
+    warnings = [r for r in reasons if r not in blocking]
+
+    if blocking:
         db.add(
             ExportRecord(
                 enterprise_id=art.enterprise_id,
@@ -243,7 +279,7 @@ def export_markdown(
             artifact_version=art.current_version,
             audience=audience,
             result="ok",
-            gate_codes=[],
+            gate_codes=[r["code"] for r in warnings],
             file_sha256=digest,
             filename=filename,
             actor_id=user.id,
@@ -252,7 +288,8 @@ def export_markdown(
     )
     audit.record(
         db, actor=user, action="export", entity="artifact", entity_id=art.id,
-        after={"audience": audience, "sha256": digest}, note=audience,
+        after={"audience": audience, "sha256": digest, "warnings": [r["code"] for r in warnings]},
+        note=audience,
     )
     db.commit()
     return ExportOut(
@@ -261,6 +298,7 @@ def export_markdown(
         audience=audience,
         filename=filename,
         markdown=markdown,
+        warnings=warnings,
     )
 
 

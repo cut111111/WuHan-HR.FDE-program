@@ -222,9 +222,12 @@ def test_gate_blocks_number_without_source_for_client(db_session, users):
     version = _version(db_session, a7)
 
     client_codes = [r["code"] for r in check_export(db_session, a7, version, "client")]
-    internal_codes = [r["code"] for r in check_export(db_session, a7, version, "internal")]
+    internal_reasons = check_export(db_session, a7, version, "internal")
     assert "number_without_source" in client_codes
-    assert "number_without_source" not in internal_codes
+    # 内部版：记录但只作为 client_only 标记，不拦截
+    internal_hit = [r for r in internal_reasons if r["code"] == "number_without_source"]
+    assert internal_hit and internal_hit[0]["severity"] == "client_only"
+    assert [r for r in internal_reasons if r.get("severity", "block") == "block"] == []
 
     # 补齐基线来源后放行，证明拦截指向的是缺源而非其它条件
     case.baseline_value = "40 小时/月"
@@ -233,4 +236,7 @@ def test_gate_blocks_number_without_source_for_client(db_session, users):
     db_session.commit()
     assert "number_without_source" not in [
         r["code"] for r in check_export(db_session, a7, version, "client")
+    ]
+    assert "number_without_source" not in [
+        r["code"] for r in check_export(db_session, a7, version, "internal")
     ]

@@ -16,8 +16,9 @@ from .models import Artifact, ArtifactVersion, CapabilityItem, CaseCard, Evidenc
 CLIENT_ALLOWED_AUTH = {"client_approved", "public"}
 
 
-def _reason(code: str, message: str) -> dict:
-    return {"code": code, "message": message}
+def _reason(code: str, message: str, severity: str = "block") -> dict:
+    """severity: block=内外都拦；client_only=客户版拦、内部版仅标记。"""
+    return {"code": code, "message": message, "severity": severity}
 
 
 def _forbidden_phrases(db: Session) -> list[str]:
@@ -166,25 +167,36 @@ def check_export(
                 )
             )
 
-        # 案例卡效果数字必须带基线来源，否则不得进入客户版
-        if artifact.kind == "A7_case":
-            case_id = (version.content_json or {}).get("case_card_id")
-            card = db.get(CaseCard, case_id) if case_id else None
-            if card is not None and (card.effect_metric or "").strip():
-                numbers = {
-                    "baseline_value": card.baseline_value,
-                    "baseline_source": card.baseline_source,
-                    "after_value": card.after_value,
-                    "number_source": card.number_source,
-                }
-                missing_numbers = [k for k, v in numbers.items() if not (v or "").strip()]
-                if missing_numbers:
-                    reasons.append(
-                        _reason(
-                            "number_without_source",
-                            "效果数字缺少基线或来源（" + "、".join(missing_numbers) + "），不得进入客户版",
-                        )
+    # 案例卡效果数字必须带基线来源：客户版硬拦，内部版放行但打标记（故不放在 client 分支内）
+    if artifact.kind == "A7_case":
+        case_id = (version.content_json or {}).get("case_card_id")
+        card = db.get(CaseCard, case_id) if case_id else None
+        if card is None:
+            reasons.append(
+                _reason(
+                    "number_without_source",
+                    "案例工件未关联 case_card_id，无法核对基线来源，不得进入客户版",
+                    severity="client_only",
+                )
+            )
+        elif (card.effect_metric or "").strip():
+            numbers = {
+                "baseline_value": card.baseline_value,
+                "baseline_source": card.baseline_source,
+                "after_value": card.after_value,
+                "number_source": card.number_source,
+            }
+            missing_numbers = [k for k, v in numbers.items() if not (v or "").strip()]
+            if missing_numbers:
+                reasons.append(
+                    _reason(
+                        "number_without_source",
+                        "效果数字缺少基线或来源（"
+                        + "、".join(missing_numbers)
+                        + "），不得进入客户版",
+                        severity="client_only",
                     )
+                )
 
     # 禁用语：能力台账里明确不许说的话，出现即硬拦（内部版、客户版都拦）
     text_all = (version.content_md or "") + "\n" + json.dumps(version.content_json or {}, ensure_ascii=False)

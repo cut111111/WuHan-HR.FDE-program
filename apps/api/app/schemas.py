@@ -522,6 +522,9 @@ class ArtifactCreate(BaseModel):
     content_md: str
     evidence_refs: list[str] = Field(default_factory=list)
     authorization_status: AuthorizationStatus = "unknown"
+    # 人工工件也必须能被门禁核验：只允许显式注入可校验的关联，不接受任意 content_json
+    case_card_id: str | None = None
+    case_refs: list[str] = Field(default_factory=list)
 
 
 class ArtifactOut(ORMModel):
@@ -560,6 +563,7 @@ class ExportOut(BaseModel):
     audience: str
     filename: str
     markdown: str
+    warnings: list[Any] = Field(default_factory=list)
 
 
 class AuditLogOut(ORMModel):

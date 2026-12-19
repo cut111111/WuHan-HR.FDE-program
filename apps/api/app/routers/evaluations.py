@@ -29,9 +29,11 @@ COST_NOTE = "估算，以账单为准"
 def _usages(runs: list[AgentRun]) -> dict:
     """汇总 usage；任一缺失即视为未知（None），不拿部分数据冒充总量。"""
     keys = ("input_tokens", "cached_tokens", "output_tokens")
+    aliases = {"cached_tokens": "cached_input_tokens"}
     total: dict[str, int | None] = {}
     for k in keys:
-        vals = [(r.usage or {}).get(k) for r in runs]
+        alt = aliases.get(k, k)
+        vals = [((r.usage or {}).get(k) if k in (r.usage or {}) else (r.usage or {}).get(alt)) for r in runs]
         total[k] = None if not vals or any(v is None for v in vals) else sum(int(v) for v in vals)
     return {"usage": total, "cost": estimate_cost(total)}
 

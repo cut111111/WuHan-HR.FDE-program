@@ -10,6 +10,7 @@ import {
 import { api, ApiError, clearToken, getToken, reasonText, setToken } from "./api";
 import type { Enterprise, HealthReport, User } from "./types";
 import { EnterpriseDetail } from "./EnterpriseDetail";
+import { ExportsPage } from "./ExportsPage";
 import "./styles.css";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -85,6 +86,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         </Link>
         <nav>
           <Link to="/">企业</Link>
+          <Link to="/exports">导出历史</Link>
           <Link to="/health">系统健康</Link>
         </nav>
         <div className="who">
@@ -218,6 +220,9 @@ function HealthPage() {
           <div className={`alert ${data.status === "ok" ? "ok" : "warn"}`}>
             总体状态：{data.status === "ok" ? "全部接通" : `部分不可用：${data.unavailable.join("、")}`}
           </div>
+          {typeof data.queue_depth === "number" && (
+            <p className="muted small">Agent 队列积压：{data.queue_depth} 个任务（Worker 未启动时任务会停在排队中）</p>
+          )}
           <table className="table">
             <thead>
               <tr>
@@ -268,6 +273,14 @@ export default function App() {
           element={
             <RequireAuth>
               <EnterpriseDetail />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/exports"
+          element={
+            <RequireAuth>
+              <ExportsPage />
             </RequireAuth>
           }
         />

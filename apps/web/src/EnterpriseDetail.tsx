@@ -1,45 +1,47 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ApiError, reasonText } from "./api";
-import type { Artifact, ArtifactVersion, EnterpriseDetail as Detail, FileItem } from "./types";
+import type {
+  AgentRun,
+  Artifact,
+  ArtifactVersion,
+  EnterpriseDetail as Detail,
+  EvidenceCard,
+  FileItem,
+  User,
+} from "./types";
 import { Shell } from "./App";
+import { AuthBadge, AuthSelect, StatusBadge, statusText } from "./ui";
+import { CapabilityPanel, CasePanel, EvidencePanel, WorksheetPanel } from "./paperConfigs";
 
-const TABS = ["概览", "文件", "证据卡", "工件与摘要", "案例卡", "能力台账", "运行记录"] as const;
+const TABS = ["概览", "文件", "证据卡", "工件与摘要", "案例卡", "能力台账", "企业底稿", "运行记录"] as const;
 type Tab = (typeof TABS)[number];
 
-function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, string> = {
-    draft: "草稿",
-    in_review: "待确认",
-    approved: "已确认",
-    rejected: "已驳回",
-  };
-  return <span className={`badge st-${status}`}>{map[status] ?? status}</span>;
-}
+const TERMINAL = new Set(["succeeded", "needs_configuration", "failed"]);
 
-function AuthBadge({ value }: { value: string }) {
-  const map: Record<string, string> = {
-    unknown: "授权不明",
-    internal_only: "仅内部",
-    client_confidential: "客户机密",
-    client_approved: "可对外",
-    public: "公开",
-  };
-  return <span className={`badge auth-${value}`}>{map[value] ?? value}</span>;
-}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function EnterpriseDetail() {
   const { id = "" } = useParams();
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [me, setMe] = useState<User | null>(null);
   const [tab, setTab] = useState<Tab>("概览");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
   const [artifact, setArtifact] = useState<{ artifact: Artifact; version: ArtifactVersion } | null>(null);
+  const [versions, setVersions] = useState<ArtifactVersion[]>([]);
   const [gateDetail, setGateDetail] = useState<string[]>([]);
+  const [runNote, setRunNote] = useState<{ unit: string; status: string; text: string } | null>(null);
 
-  const [cardForm, setCardForm] = useState({ conclusion: "", quote: "", fileId: "" });
+  const [draftForm, setDraftForm] = useState({
+    title: "",
+    content_md: "",
+    authorization_status: "internal_only",
+    evidence_refs: [] as string[],
+  });
+  const pollTimer = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -51,13 +53,23 @@ export function EnterpriseDetail() {
 
   useEffect(() => {
     void load();
+    api
+      .get<User>("/auth/me")
+      .then(setMe)
+      .catch(() => setMe(null));
+    return () => {
+      if (pollTimer.current) window.clearTimeout(pollTimer.current);
+    };
   }, [load]);
+
+  const canReview = me?.role === "admin" || me?.role === "reviewer";
 
   function fail(err: unknown) {
     if (err instanceof ApiError && err.status === 409 && typeof err.detail === "object" && err.detail) {
       const d = err.detail as { reasons?: { message: string }[] };
       if (d.reasons) {
         setGateDetail(d.reasons.map((r) => r.message));
+        setError("");
         return;
       }
     }
@@ -87,22 +99,55 @@ export function EnterpriseDetail() {
     }
   }
 
+  /** 提交后轮询 Worker 结果，直到到达终态或超时。 */
+  async function pollRun(runId: string, unit: string) {
+    for (let i = 0; i < 80; i += 1) {
+      await sleep(1500);
+      const run = await api.get<AgentRun>(`/agent-runs/${runId}`);
+      setRunNote({
+        unit,
+        status: run.status,
+        text:
+          run.status === "queued"
+            ? "已入队，等待 Worker 领取…"
+            : run.status === "running"
+              ? "Worker 正在执行…"
+              : run.status === "needs_configuration"
+                ? "模型未配置：停在 needs_configuration，未生成任何内容。"
+                : run.status === "failed"
+                  ? `运行失败：${run.error || "未知原因"}`
+                  : "已完成，产出 draft 工件，待人工确认。",
+      });
+      if (TERMINAL.has(run.status)) {
+        if (run.draft_artifact_id) {
+          await openArtifact(run.draft_artifact_id);
+          setTab("工件与摘要");
+        }
+        await load();
+        return;
+      }
+    }
+    setRunNote({ unit, status: "timeout", text: "轮询超时：请到「运行记录」查看最终状态。" });
+    await load();
+  }
+
   async function runUnit(unit: "A1" | "A3" | "A7") {
     if (!detail) return;
     setBusy(true);
     setError("");
     setNotice("");
+    setGateDetail([]);
     try {
-      const run = await api.post<{ status: string; error: string; flags: { message: string }[] }>(
-        "/agent-runs",
-        { enterprise_id: detail.enterprise.id, unit }
-      );
-      if (run.status === "needs_configuration") {
-        setNotice(`模型未配置，${unit} 停在 needs_configuration：未生成任何内容。请在 .env 配置 LLM_* 后重试。`);
-      } else if (run.status === "failed") {
-        setNotice(`${unit} 运行失败：${run.error}`);
+      const run = await api.post<AgentRun>("/agent-runs", {
+        enterprise_id: detail.enterprise.id,
+        unit,
+        idempotency_key: `${unit}-${Date.now()}`,
+      });
+      setRunNote({ unit, status: run.status, text: `已提交（${statusText(run.status)}），等待 Worker…` });
+      if (run.status === "failed") {
+        setRunNote({ unit, status: run.status, text: `入队失败：${run.error}` });
       } else {
-        setNotice(`${unit} 运行完成，产出 draft 工件，待人工确认。`);
+        await pollRun(run.id, unit);
       }
       await load();
     } catch (err) {
@@ -112,41 +157,12 @@ export function EnterpriseDetail() {
     }
   }
 
-  async function cardAction(cardId: string, action: "submit" | "approve" | "reject") {
-    setError("");
-    try {
-      const body = action === "reject" ? { reason: "人工驳回：需补充证据" } : {};
-      await api.post(`/evidence-cards/${cardId}/${action}`, body);
-      await load();
-    } catch (err) {
-      fail(err);
-    }
-  }
-
-  async function createCard(e: React.FormEvent) {
-    e.preventDefault();
-    if (!detail || !cardForm.conclusion.trim() || !cardForm.quote.trim()) return;
-    try {
-      await api.post("/evidence-cards", {
-        enterprise_id: detail.enterprise.id,
-        conclusion: cardForm.conclusion,
-        quote: cardForm.quote,
-        source_file: detail.files.find((f) => f.id === cardForm.fileId)?.filename ?? "",
-        evidence_refs: cardForm.fileId ? [cardForm.fileId] : [],
-        authorization_status: "internal_only",
-      });
-      setCardForm({ conclusion: "", quote: "", fileId: "" });
-      await load();
-    } catch (err) {
-      fail(err);
-    }
-  }
-
-  async function openArtifact(id: string) {
+  async function openArtifact(artifactId: string) {
     setGateDetail([]);
     try {
-      const data = await api.get<{ artifact: Artifact; version: ArtifactVersion }>(`/artifacts/${id}`);
+      const data = await api.get<{ artifact: Artifact; version: ArtifactVersion }>(`/artifacts/${artifactId}`);
       setArtifact(data);
+      setVersions(await api.get<ArtifactVersion[]>(`/artifacts/${artifactId}/versions`));
     } catch (err) {
       fail(err);
     }
@@ -154,13 +170,16 @@ export function EnterpriseDetail() {
 
   async function decideArtifact(action: "approve" | "reject") {
     if (!artifact) return;
+    const reason = action === "reject" ? window.prompt("驳回原因") ?? "" : "";
+    if (action === "reject" && !reason.trim()) {
+      setError("驳回必须写明原因");
+      return;
+    }
     try {
-      await api.post(`/artifacts/${artifact.artifact.id}/approvals`, {
-        action,
-        reason: action === "reject" ? "人工驳回" : "",
-      });
+      await api.post(`/artifacts/${artifact.artifact.id}/approvals`, { action, reason });
       await openArtifact(artifact.artifact.id);
       await load();
+      setNotice(action === "approve" ? "已人工确认" : "已驳回");
     } catch (err) {
       fail(err);
     }
@@ -180,9 +199,39 @@ export function EnterpriseDetail() {
       a.download = res.filename;
       a.click();
       URL.revokeObjectURL(url);
-      setNotice(`已导出（${audience === "client" ? "客户版" : "内部版"}）`);
+      setNotice(`已导出（${audience === "client" ? "客户版" : "内部版"}），记录已写入导出历史`);
     } catch (err) {
       fail(err);
+    }
+  }
+
+  async function createManualDraft(e: React.FormEvent) {
+    e.preventDefault();
+    if (!detail) return;
+    if (!draftForm.title.trim() || !draftForm.content_md.trim()) {
+      setError("人工草稿需要标题和正文");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const art = await api.post<Artifact>("/artifacts", {
+        enterprise_id: detail.enterprise.id,
+        kind: "manual",
+        title: draftForm.title.trim(),
+        content_md: draftForm.content_md,
+        authorization_status: draftForm.authorization_status,
+        evidence_refs: draftForm.evidence_refs,
+      });
+      setDraftForm({ title: "", content_md: "", authorization_status: "internal_only", evidence_refs: [] });
+      setNotice("已创建人工草稿（draft），提交确认后才可导出");
+      await openArtifact(art.id);
+      await load();
+      setTab("工件与摘要");
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -195,6 +244,7 @@ export function EnterpriseDetail() {
   }
 
   const ent = detail.enterprise;
+  const evidence: EvidenceCard[] = detail.evidence_cards;
 
   return (
     <Shell>
@@ -215,7 +265,12 @@ export function EnterpriseDetail() {
       </div>
 
       {error && <div className="alert error">{error}</div>}
-      {notice && <div className="alert warn">{notice}</div>}
+      {notice && <div className="alert ok">{notice}</div>}
+      {runNote && (
+        <div className={`alert ${runNote.status === "failed" ? "error" : runNote.status === "succeeded" ? "ok" : "warn"}`}>
+          {runNote.unit}：<b>{runNote.text}</b>（{statusText(runNote.status)}）
+        </div>
+      )}
 
       <div className="tabs">
         {TABS.map((t) => (
@@ -329,211 +384,142 @@ export function EnterpriseDetail() {
       )}
 
       {tab === "证据卡" && (
-        <section className="card">
-          <form className="stack" onSubmit={createCard}>
-            <h3>手动登记证据卡（不经过模型）</h3>
-            <textarea
-              placeholder="结论"
-              value={cardForm.conclusion}
-              onChange={(e) => setCardForm({ ...cardForm, conclusion: e.target.value })}
-            />
-            <textarea
-              placeholder="原文依据（逐字摘录）"
-              value={cardForm.quote}
-              onChange={(e) => setCardForm({ ...cardForm, quote: e.target.value })}
-            />
-            <select
-              value={cardForm.fileId}
-              onChange={(e) => setCardForm({ ...cardForm, fileId: e.target.value })}
-            >
-              <option value="">关联文件（可选）</option>
-              {detail.files.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.filename}
-                </option>
-              ))}
-            </select>
-            <button className="primary" type="submit">
-              保存草稿
-            </button>
-          </form>
-
-          {detail.evidence_cards.length === 0 ? (
-            <div className="empty">还没有证据卡。A1 运行成功会生成草稿，也可以手动登记。</div>
-          ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>结论</th>
-                  <th>原文</th>
-                  <th>来源</th>
-                  <th>授权</th>
-                  <th>状态</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {detail.evidence_cards.map((c) => (
-                  <tr key={c.id}>
-                    <td>{c.conclusion}</td>
-                    <td className="clip">{c.quote}</td>
-                    <td className="small">{c.source_file || "—"}</td>
-                    <td>
-                      <AuthBadge value={c.authorization_status} />
-                    </td>
-                    <td>
-                      <StatusBadge status={c.status} />
-                    </td>
-                    <td className="ops">
-                      {c.status === "draft" && (
-                        <button className="link" onClick={() => void cardAction(c.id, "submit")}>
-                          提交确认
-                        </button>
-                      )}
-                      {(c.status === "in_review" || c.status === "draft") && (
-                        <>
-                          <button className="link" onClick={() => void cardAction(c.id, "approve")}>
-                            通过
-                          </button>
-                          <button className="link danger" onClick={() => void cardAction(c.id, "reject")}>
-                            驳回
-                          </button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
+        <EvidencePanel enterpriseId={ent.id} files={detail.files} onChanged={load} canReview={canReview} />
       )}
 
       {tab === "工件与摘要" && (
-        <div className="grid2 wide-left">
+        <>
           <section className="card">
-            <h3>工件</h3>
-            {detail.artifacts.length === 0 ? (
-              <div className="empty">还没有工件。运行 A1/A3/A7 或人工新建草稿。</div>
-            ) : (
-              <ul className="list">
-                {detail.artifacts.map((a) => (
-                  <li key={a.id} className={artifact?.artifact.id === a.id ? "selected" : ""}>
-                    <button className="link" onClick={() => void openArtifact(a.id)}>
-                      {a.title || a.kind}
-                    </button>
-                    <span className="muted small">v{a.current_version}</span>
-                    <StatusBadge status={a.status} />
-                    <AuthBadge value={a.authorization_status} />
-                  </li>
-                ))}
-              </ul>
-            )}
+            <h3>人工新建草稿</h3>
+            <form className="stack" onSubmit={createManualDraft}>
+              <input
+                placeholder="标题"
+                value={draftForm.title}
+                onChange={(e) => setDraftForm({ ...draftForm, title: e.target.value })}
+              />
+              <textarea
+                placeholder="Markdown 正文（只写有证据支撑的内容）"
+                value={draftForm.content_md}
+                onChange={(e) => setDraftForm({ ...draftForm, content_md: e.target.value })}
+              />
+              <div className="row wrap">
+                <AuthSelect
+                  value={draftForm.authorization_status}
+                  onChange={(v) => setDraftForm({ ...draftForm, authorization_status: v })}
+                />
+                <select
+                  multiple
+                  size={4}
+                  value={draftForm.evidence_refs}
+                  onChange={(e) =>
+                    setDraftForm({
+                      ...draftForm,
+                      evidence_refs: Array.from(e.target.selectedOptions).map((o) => o.value),
+                    })
+                  }
+                >
+                  {evidence.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {(c.conclusion || c.quote).slice(0, 40)}
+                    </option>
+                  ))}
+                </select>
+                <button className="primary" type="submit" disabled={busy}>
+                  新建草稿
+                </button>
+              </div>
+              <p className="muted small">人工草稿同样需要人工确认后才能导出；无证据引用会被导出闸门拦截。</p>
+            </form>
           </section>
 
-          <section className="card">
-            <h3>草稿内容</h3>
-            {!artifact ? (
-              <p className="muted">选择左侧工件查看内容、确认或导出。</p>
-            ) : (
-              <>
-                <div className="row wrap">
-                  <StatusBadge status={artifact.artifact.status} />
-                  <AuthBadge value={artifact.artifact.authorization_status} />
-                  <span className="muted small">引用证据 {artifact.version.evidence_refs.length} 条</span>
-                </div>
-                <pre className="md">{artifact.version.content_md}</pre>
-                <div className="row wrap">
-                  <button className="primary" onClick={() => void decideArtifact("approve")}>
-                    人工确认
-                  </button>
-                  <button className="ghost" onClick={() => void decideArtifact("reject")}>
-                    驳回
-                  </button>
-                  <button className="ghost" onClick={() => void exportArtifact("internal")}>
-                    导出内部版
-                  </button>
-                  <button className="primary" onClick={() => void exportArtifact("client")}>
-                    导出客户版
-                  </button>
-                </div>
-                {gateDetail.length > 0 && (
-                  <div className="alert error">
-                    导出被门禁拦截：
-                    <ul>
-                      {gateDetail.map((m) => (
-                        <li key={m}>{m}</li>
-                      ))}
-                    </ul>
+          <div className="grid2 wide-left">
+            <section className="card">
+              <h3>工件</h3>
+              {detail.artifacts.length === 0 ? (
+                <div className="empty">还没有工件。运行 A1/A3/A7 或人工新建草稿。</div>
+              ) : (
+                <ul className="list">
+                  {detail.artifacts.map((a) => (
+                    <li key={a.id} className={artifact?.artifact.id === a.id ? "selected" : ""}>
+                      <button className="link" onClick={() => void openArtifact(a.id)}>
+                        {a.title || a.kind}
+                      </button>
+                      <span className="muted small">v{a.current_version}</span>
+                      <StatusBadge status={a.status} />
+                      <AuthBadge value={a.authorization_status} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="card">
+              <h3>草稿内容</h3>
+              {!artifact ? (
+                <p className="muted">选择左侧工件查看内容、确认或导出。</p>
+              ) : (
+                <>
+                  <div className="row wrap">
+                    <StatusBadge status={artifact.artifact.status} />
+                    <AuthBadge value={artifact.artifact.authorization_status} />
+                    <span className="muted small">引用证据 {artifact.version.evidence_refs.length} 条</span>
                   </div>
-                )}
-              </>
-            )}
-          </section>
-        </div>
+                  <pre className="md">{artifact.version.content_md}</pre>
+                  <div className="row wrap">
+                    <button className="primary" onClick={() => void decideArtifact("approve")} disabled={!canReview}>
+                      人工确认
+                    </button>
+                    <button className="ghost" onClick={() => void decideArtifact("reject")} disabled={!canReview}>
+                      驳回
+                    </button>
+                    <button className="ghost" onClick={() => void exportArtifact("internal")}>
+                      导出内部版
+                    </button>
+                    <button className="primary" onClick={() => void exportArtifact("client")}>
+                      导出客户版
+                    </button>
+                  </div>
+                  {!canReview && <p className="muted small">当前角色只能查看，确认/驳回需要 admin 或 reviewer。</p>}
+                  {gateDetail.length > 0 && (
+                    <div className="alert error">
+                      导出被门禁拦截：
+                      <ul>
+                        {gateDetail.map((m) => (
+                          <li key={m}>{m}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <h3 style={{ marginTop: 16 }}>版本</h3>
+                  <ul className="list">
+                    {versions.map((v) => (
+                      <li key={v.id}>
+                        v{v.version}
+                        <span className="muted small">{new Date(v.created_at).toLocaleString()}</span>
+                        <span className="muted small">引用 {v.evidence_refs.length}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </section>
+          </div>
+        </>
       )}
 
       {tab === "案例卡" && (
-        <section className="card">
-          {detail.case_cards.length === 0 ? (
-            <div className="empty">还没有案例卡。A7 运行成功会生成 draft 案例卡。</div>
-          ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>标题</th>
-                  <th>授权</th>
-                  <th>状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                {detail.case_cards.map((c) => (
-                  <tr key={c.id}>
-                    <td>{c.title}</td>
-                    <td>
-                      <AuthBadge value={c.authorization_status} />
-                    </td>
-                    <td>
-                      <StatusBadge status={c.status} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
+        <CasePanel
+          enterpriseId={ent.id}
+          evidence={evidence}
+          capabilities={detail.capability_items}
+          onChanged={load}
+          canReview={canReview}
+        />
       )}
 
-      {tab === "能力台账" && (
-        <section className="card">
-          {detail.capability_items.length === 0 ? (
-            <div className="empty">能力台账为空。可用 API 或后续页面录入。</div>
-          ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>编号</th>
-                  <th>能力</th>
-                  <th>成熟度</th>
-                  <th>状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                {detail.capability_items.map((c) => (
-                  <tr key={c.id}>
-                    <td className="mono small">{c.code || "—"}</td>
-                    <td>{c.name}</td>
-                    <td>{c.maturity}</td>
-                    <td>
-                      <StatusBadge status={c.status} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
-      )}
+      {tab === "能力台账" && <CapabilityPanel onChanged={load} canReview={canReview} />}
+
+      {tab === "企业底稿" && <WorksheetPanel enterpriseId={ent.id} onChanged={load} canReview={canReview} />}
 
       {tab === "运行记录" && (
         <section className="card">
@@ -545,7 +531,12 @@ export function EnterpriseDetail() {
                 <tr>
                   <th>单元</th>
                   <th>状态</th>
+                  <th>档位 / 上限</th>
                   <th>模型</th>
+                  <th>结束原因</th>
+                  <th>Token（入/缓存/出）</th>
+                  <th>命中率</th>
+                  <th>耗时</th>
                   <th>说明</th>
                   <th>时间</th>
                 </tr>
@@ -555,9 +546,24 @@ export function EnterpriseDetail() {
                   <tr key={r.id}>
                     <td>{r.unit}</td>
                     <td>
-                      <span className={`badge ${r.status === "succeeded" ? "ok" : "warn"}`}>{r.status}</span>
+                      <StatusBadge status={r.status} />
+                    </td>
+                    <td className="small">
+                      {r.reasoning_effort || "—"} / {r.max_completion_tokens || "—"}
                     </td>
                     <td className="small">{r.model || "—"}</td>
+                    <td className="small">{r.finish_reason || "—"}</td>
+                    <td className="small">
+                      {r.usage
+                        ? `${r.usage.input_tokens ?? "未知"} / ${r.usage.cached_input_tokens ?? "未知"} / ${
+                            r.usage.output_tokens ?? "未知"
+                          }`
+                        : "未知"}
+                    </td>
+                    <td className="small">
+                      {typeof r.quote_hit_rate === "number" ? `${Math.round(r.quote_hit_rate * 100)}%` : "—"}
+                    </td>
+                    <td className="small">{r.duration_ms ? `${Math.round(r.duration_ms / 100) / 10}s` : "—"}</td>
                     <td className="small">{r.error || (r.flags?.[0]?.message ?? "—")}</td>
                     <td className="small">{new Date(r.created_at).toLocaleString()}</td>
                   </tr>

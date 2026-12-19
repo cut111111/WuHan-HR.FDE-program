@@ -1,4 +1,13 @@
 export type Role = "admin" | "consultant" | "reviewer" | "viewer";
+export type Status = "draft" | "in_review" | "approved" | "rejected";
+
+export const AUTH_OPTIONS = [
+  "unknown",
+  "internal_only",
+  "client_confidential",
+  "client_approved",
+  "public",
+] as const;
 
 export interface User {
   id: string;
@@ -38,12 +47,90 @@ export interface FileItem {
 export interface EvidenceCard {
   id: string;
   code: string;
+  enterprise_id?: string;
+  project_id?: string | null;
+  file_id?: string | null;
   conclusion: string;
   quote: string;
+  quote_locator?: string;
+  speaker?: string;
   source_file: string;
+  authorization_status: string;
+  external_use?: string;
+  confirmer?: string;
+  pending_item?: string;
+  evidence_refs?: unknown[];
+  status: string;
+  created_at: string;
+}
+
+export interface CaseCard {
+  id: string;
+  code: string;
+  enterprise_id: string;
+  title: string;
+  scenario: string;
+  effect_metric: string;
+  baseline_value: string;
+  baseline_source: string;
+  after_value: string;
+  number_source: string;
+  authorization_status: string;
+  authorization_basis: string;
+  extrapolation: string;
+  evidence_refs: unknown[];
+  status: string;
+  created_at: string;
+  capability_ids?: string[];
+  original_process?: string;
+  approach?: string;
+  human_kept_steps?: string;
+  risks?: string;
+  exclusions?: string;
+}
+
+export interface CapabilityItem {
+  id: string;
+  code: string;
+  name: string;
+  one_liner: string;
+  module: string;
+  maturity: string;
+  status: string;
+  authorization_status?: string;
+  boundaries: string;
+  exclusions: string;
+  forbidden_phrases: unknown[];
+  version: string;
+  created_at: string;
+  preconditions?: string;
+  deployment?: string;
+  industries?: string;
+  allowed_phrases?: string;
+  owner?: string;
+  validated_on?: string;
+}
+
+export interface Worksheet {
+  id: string;
+  code: string;
+  enterprise_id: string;
+  project_id?: string | null;
+  stage: string;
+  blocker: string;
+  next_step: string;
+  pain_hypotheses: unknown[];
   authorization_status: string;
   status: string;
   created_at: string;
+  decision_maker?: string;
+  owner?: string;
+  recent_events?: string;
+  reach_level?: string;
+  product_primary?: string;
+  product_backup?: string;
+  timeline?: string;
+  latest_output?: string;
 }
 
 export interface Artifact {
@@ -74,6 +161,39 @@ export interface AgentRun {
   draft_artifact_id: string | null;
   error: string;
   flags: { code: string; message: string }[];
+  cost?: Record<string, unknown> | null;
+  authorization_status?: string;
+  trace_id?: string;
+  reasoning_effort?: string;
+  max_completion_tokens?: number;
+  finish_reason?: string;
+  usage?: {
+    input_tokens: number | null;
+    cached_input_tokens: number | null;
+    output_tokens: number | null;
+    total_tokens: number | null;
+  };
+  duration_ms?: number;
+  quote_hit_rate?: number | null;
+  dropped_quote_count?: number;
+  pending_evidence_count?: number;
+  retry_count?: number;
+  created_at: string;
+}
+
+export interface ExportRecord {
+  id: string;
+  enterprise_id: string;
+  artifact_id: string;
+  artifact_kind: string;
+  artifact_version: number;
+  audience: string;
+  result: string;
+  gate_codes: string[];
+  file_sha256: string;
+  filename: string;
+  actor_id: string | null;
+  actor_role: string;
   created_at: string;
 }
 
@@ -82,9 +202,9 @@ export interface EnterpriseDetail {
   projects: Project[];
   files: FileItem[];
   evidence_cards: EvidenceCard[];
-  case_cards: { id: string; title: string; status: string; authorization_status: string }[];
-  enterprise_worksheets: { id: string; stage: string; status: string }[];
-  capability_items: { id: string; code: string; name: string; maturity: string; status: string }[];
+  case_cards: CaseCard[];
+  enterprise_worksheets: Worksheet[];
+  capability_items: CapabilityItem[];
   agent_runs: AgentRun[];
   artifacts: Artifact[];
   counts: { evidence_cards: number; case_cards: number };
@@ -95,4 +215,5 @@ export interface HealthReport {
   checks: Record<string, string>;
   unavailable: string[];
   capabilities: Record<string, string>;
+  queue_depth?: number | null;
 }

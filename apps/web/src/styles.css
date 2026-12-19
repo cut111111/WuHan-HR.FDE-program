@@ -416,3 +416,56 @@ button:disabled {
 .muted-chip {
   color: var(--muted);
 }
+
+/* ---------- 表单 ---------- */
+.page-head.tight {
+  margin-bottom: 6px;
+  align-items: center;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px 14px;
+  margin: 10px 0 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfcfd;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.field-label {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.field-label .req {
+  color: var(--danger);
+  font-style: normal;
+}
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+}
+.field textarea.full,
+.field input.full {
+  min-height: 64px;
+}
+.form-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.reject-row {
+  margin: 8px 0 0;
+}
+.reject-row input {
+  min-width: 260px;
+  flex: 1;
+}

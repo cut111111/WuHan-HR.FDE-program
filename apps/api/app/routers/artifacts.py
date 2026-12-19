@@ -1,0 +1,238 @@
+"""工件版本、人工确认/驳回、Markdown 导出与审计日志。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import audit, gates
+from ..db import get_db
+from ..deps import admin_user, any_user, review_user, write_user
+from ..models import (
+    Approval,
+    Artifact,
+    ArtifactVersion,
+    AuditLog,
+    Enterprise,
+    User,
+)
+from ..schemas import (
+    ApprovalIn,
+    ArtifactCreate,
+    ArtifactOut,
+    ArtifactVersionOut,
+    AuditLogOut,
+    ExportOut,
+)
+
+router = APIRouter(tags=["artifacts"])
+
+
+def _get_artifact(db: Session, artifact_id: str) -> Artifact:
+    art = db.get(Artifact, artifact_id)
+    if art is None or art.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="工件不存在")
+    return art
+
+
+def _current_version(db: Session, art: Artifact) -> ArtifactVersion:
+    ver = db.scalar(
+        select(ArtifactVersion)
+        .where(ArtifactVersion.artifact_id == art.id, ArtifactVersion.version == art.current_version)
+        .order_by(ArtifactVersion.created_at.desc())
+    )
+    if ver is None:
+        raise HTTPException(status_code=500, detail="工件缺少版本记录")
+    return ver
+
+
+@router.get("/artifacts", response_model=list[ArtifactOut])
+def list_artifacts(
+    enterprise_id: str | None = None,
+    project_id: str | None = None,
+    kind: str | None = None,
+    status: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(any_user),
+) -> list[Artifact]:
+    stmt = select(Artifact).where(Artifact.deleted_at.is_(None))
+    if enterprise_id:
+        stmt = stmt.where(Artifact.enterprise_id == enterprise_id)
+    if project_id:
+        stmt = stmt.where(Artifact.project_id == project_id)
+    if kind:
+        stmt = stmt.where(Artifact.kind == kind)
+    if status:
+        stmt = stmt.where(Artifact.status == status)
+    return list(db.scalars(stmt.order_by(Artifact.created_at.desc()).limit(200)))
+
+
+@router.post("/artifacts", response_model=ArtifactOut, status_code=201)
+def create_artifact(
+    payload: ArtifactCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(write_user),
+) -> Artifact:
+    """人工撰写草稿：不调用模型，仅登记人写内容，仍为 draft。"""
+    ent = db.get(Enterprise, payload.enterprise_id)
+    if ent is None or ent.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="企业不存在")
+    art = Artifact(
+        enterprise_id=payload.enterprise_id,
+        project_id=payload.project_id,
+        kind=payload.kind,
+        title=payload.title,
+        status="draft",
+        current_version=1,
+        authorization_status=payload.authorization_status,
+        created_by=user.id,
+    )
+    db.add(art)
+    db.flush()
+    db.add(
+        ArtifactVersion(
+            artifact_id=art.id,
+            version=1,
+            content_md=payload.content_md,
+            content_json={"source": "manual"},
+            evidence_refs=payload.evidence_refs,
+            created_by=user.id,
+        )
+    )
+    audit.record(db, actor=user, action="create", entity="artifact", entity_id=art.id, after={"title": art.title})
+    db.commit()
+    return art
+
+
+@router.get("/artifacts/{artifact_id}")
+def get_artifact(
+    artifact_id: str, db: Session = Depends(get_db), user: User = Depends(any_user)
+) -> dict:
+    art = _get_artifact(db, artifact_id)
+    ver = _current_version(db, art)
+    return {
+        "artifact": ArtifactOut.model_validate(art).model_dump(),
+        "version": ArtifactVersionOut.model_validate(ver).model_dump(),
+    }
+
+
+@router.get("/artifacts/{artifact_id}/versions", response_model=list[ArtifactVersionOut])
+def list_versions(
+    artifact_id: str, db: Session = Depends(get_db), user: User = Depends(any_user)
+) -> list[ArtifactVersion]:
+    _get_artifact(db, artifact_id)
+    return list(
+        db.scalars(
+            select(ArtifactVersion)
+            .where(ArtifactVersion.artifact_id == artifact_id)
+            .order_by(ArtifactVersion.version.desc())
+        )
+    )
+
+
+@router.get("/artifacts/{artifact_id}/versions/{version}", response_model=ArtifactVersionOut)
+def get_version(
+    artifact_id: str, version: int, db: Session = Depends(get_db), user: User = Depends(any_user)
+) -> ArtifactVersion:
+    ver = db.scalar(
+        select(ArtifactVersion).where(
+            ArtifactVersion.artifact_id == artifact_id, ArtifactVersion.version == version
+        )
+    )
+    if ver is None:
+        raise HTTPException(status_code=404, detail="版本不存在")
+    return ver
+
+
+@router.post("/artifacts/{artifact_id}/approvals", response_model=ArtifactOut)
+def approve_or_reject(
+    artifact_id: str,
+    payload: ApprovalIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(review_user),
+) -> Artifact:
+    art = _get_artifact(db, artifact_id)
+    if art.status == "approved":
+        raise HTTPException(status_code=409, detail="该工件已确认，不可重复审核")
+    if payload.action == "reject" and not payload.reason.strip():
+        raise HTTPException(status_code=422, detail="驳回必须写明原因")
+
+    if payload.action == "approve":
+        if art.status not in {"draft", "in_review"}:
+            raise HTTPException(status_code=409, detail=f"当前状态 {art.status} 不可确认")
+        art.status = "approved"
+    else:
+        art.status = "rejected"
+
+    db.add(
+        Approval(
+            artifact_id=art.id,
+            artifact_version=art.current_version,
+            action=payload.action,
+            actor_id=user.id,
+            actor_role=user.role,
+            reason=payload.reason,
+        )
+    )
+    audit.record(
+        db, actor=user, action=f"artifact_{payload.action}", entity="artifact",
+        entity_id=art.id, after={"status": art.status}, note=payload.reason,
+    )
+    db.commit()
+    return art
+
+
+@router.post("/artifacts/{artifact_id}/export", response_model=ExportOut)
+def export_markdown(
+    artifact_id: str,
+    audience: str = Query(default="internal", pattern="^(internal|client)$"),
+    db: Session = Depends(get_db),
+    user: User = Depends(write_user),
+) -> ExportOut:
+    art = _get_artifact(db, artifact_id)
+    ver = _current_version(db, art)
+
+    reasons = gates.check_export(db, art, ver, audience)
+    if reasons:
+        audit.record(
+            db, actor=user, action="export_blocked", entity="artifact", entity_id=art.id,
+            after={"codes": [r["code"] for r in reasons]}, note=audience,
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "export_blocked", "audience": audience, "reasons": reasons},
+        )
+
+    header = "\n".join(
+        [
+            f"<!-- exported_at: {datetime.now(timezone.utc).isoformat()} -->",
+            f"<!-- artifact: {art.id} v{art.current_version} audience: {audience} -->",
+            "",
+        ]
+    )
+    audit.record(db, actor=user, action="export", entity="artifact", entity_id=art.id, note=audience)
+    db.commit()
+    return ExportOut(
+        artifact_id=art.id,
+        version=art.current_version,
+        audience=audience,
+        filename=f"{art.kind}-{art.id[:8]}-v{art.current_version}.md",
+        markdown=header + (ver.content_md or ""),
+    )
+
+
+@router.get("/audit-logs", response_model=list[AuditLogOut])
+def list_audit_logs(
+    entity: str | None = None,
+    limit: int = Query(default=100, le=500),
+    db: Session = Depends(get_db),
+    user: User = Depends(admin_user),
+) -> list[AuditLog]:
+    stmt = select(AuditLog)
+    if entity:
+        stmt = stmt.where(AuditLog.entity == entity)
+    return list(db.scalars(stmt.order_by(AuditLog.created_at.desc()).limit(limit)))

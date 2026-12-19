@@ -130,6 +130,7 @@ def main() -> int:
     #    模型未配置时必须停在 needs_configuration，且不产出工件
     before = client.get("/artifacts", params={"enterprise_id": enterprise_id}).json()
     run_status = {}
+    run_errors = {}
     for unit in ("A1", "A3", "A7"):
         run = client.post(
             "/agent-runs",
@@ -150,14 +151,30 @@ def main() -> int:
         check(f"{unit} 入队返回 queued", queued["status"] == "queued", queued["status"])
         final = wait_run(client, queued["id"])
         run_status[unit] = final.get("status", "timeout")
+        run_errors[unit] = final.get("error", "")
         if final.get("status") in {"queued", "running"}:
             check(f"{unit} Worker 在超时前完成", False, "请确认 Worker 已启动")
-    expected = "needs_configuration" if not settings.llm_configured else "succeeded"
-    check(
-        f"A1/A3/A7 状态为 {expected}（未配置模型时不伪造输出）",
-        all(v == expected for v in run_status.values()),
-        str(run_status),
-    )
+    if settings.llm_configured:
+        # 模型已配置：A1 只依赖文件，必须成功；A3/A7 依赖「已确认证据」，
+        # 此刻库里只有刚上传的文件，没有 approved 证据卡，所以合法结果只有
+        # succeeded 或 failed，且 failed 必须留下可读的失败原因（不得静默）。
+        check("模型已配置时 A1 成功产出", run_status.get("A1") == "succeeded", str(run_status))
+        downstream_ok = all(run_status.get(u) in {"succeeded", "failed"} for u in ("A3", "A7"))
+        reasons_ok = all(
+            str(run_errors.get(u, "")).strip() for u in ("A3", "A7") if run_status.get(u) == "failed"
+        )
+        check(
+            "A3/A7 未成功时留下失败原因（不静默失败）",
+            downstream_ok and reasons_ok,
+            " | ".join(f"{u}={run_status.get(u)}:{str(run_errors.get(u, ''))[:40]}" for u in ("A3", "A7")),
+        )
+    else:
+        expected = "needs_configuration"
+        check(
+            f"A1/A3/A7 状态为 {expected}（未配置模型时不伪造输出）",
+            all(v == expected for v in run_status.values()),
+            str(run_status),
+        )
     after = client.get("/artifacts", params={"enterprise_id": enterprise_id}).json()
     if not settings.llm_configured:
         check("needs_configuration 时不产生任何工件", len(after) == 0 == len(before), f"artifacts={len(after)}")

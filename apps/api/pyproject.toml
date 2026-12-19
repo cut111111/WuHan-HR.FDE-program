@@ -17,6 +17,8 @@ dependencies = [
     "redis>=5.2,<6.0",
     "boto3>=1.35,<2.0",
     "httpx>=0.28,<1.0",
+    "pdfplumber>=0.11.11",
+    "pypdf>=7.4.1",
 ]
 
 [dependency-groups]
@@ -27,6 +29,10 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[[tool.uv.index]]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
 
 [build-system]
 requires = ["hatchling"]

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, pdftext
 from ..config import get_settings
 from ..db import get_db
 from ..deps import any_user, write_user
@@ -20,7 +20,7 @@ from ..storage import ObjectStorage, StorageError, get_storage
 router = APIRouter(tags=["files"])
 
 TEXT_EXT = {"txt", "md", "markdown", "csv"}
-UNSUPPORTED_EXT = {"pdf", "doc", "docx", "wav", "mp3", "m4a", "mp4", "amr", "flac"}
+UNSUPPORTED_EXT = {"doc", "docx", "wav", "mp3", "m4a", "mp4", "amr", "flac"}
 
 
 def _intake_item(db: Session, enterprise_id: str, item_key: str) -> IntakeItem | None:
@@ -103,6 +103,8 @@ async def upload_file(
 
     if ext in TEXT_EXT:
         parse_status = "text"
+    elif ext == "pdf":
+        parse_status = pdftext.quick_status(data)
     elif ext in UNSUPPORTED_EXT:
         parse_status = "unsupported"
     else:

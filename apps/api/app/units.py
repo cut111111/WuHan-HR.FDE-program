@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import pii
+from . import pdftext, pii
 from .casetypes import partition_cases
 from .config import get_settings
 from .llm import LLMClient, LLMError, estimate_cost
@@ -39,7 +39,8 @@ from .storage import ObjectStorage, StorageError
 CLIENT_AUTH = {"client_approved", "public"}
 
 SUPPORTED_TEXT = {"txt", "md", "markdown", "csv"}
-UNSUPPORTED_EXT = {"pdf", "doc", "docx", "wav", "mp3", "m4a", "mp4", "amr", "flac"}
+SUPPORTED_PDF = {"pdf"}
+UNSUPPORTED_EXT = {"doc", "docx", "wav", "mp3", "m4a", "mp4", "amr", "flac"}
 
 
 @dataclass
@@ -209,110 +210,151 @@ def run_a1(
     quotes_matched = 0
     dropped_quote = 0
     truncated = 0
+    needs_ocr_files: list[str] = []
     effort = effort or settings.effort_for("A1")
     max_tokens = max_completion_tokens or settings.max_completion_tokens_for("A1")
 
     for f in files:
         if stopped_early:
             break
-        if _ext(f.filename) not in SUPPORTED_TEXT:
-            flags.append(
-                {
-                    "code": "unsupported_format",
-                    "message": f"{f.filename}：本阶段仅支持 txt/md/csv，PDF/音频未接入解析",
-                }
-            )
-            continue
-        try:
-            raw = storage.get_bytes(f.object_key)
-            text = raw.decode("utf-8", errors="replace")
-        except (StorageError, UnicodeDecodeError):
-            flags.append({"code": "unreadable_file", "message": f"{f.filename}：读取或解码失败"})
-            continue
-
-        for idx, chunk in enumerate(_chunks(text)):
-            if time.monotonic() - started > budget:
-                flags.append(
-                    {
-                        "code": "chunk_budget_exceeded",
-                        "message": f"超过单次运行 {budget} 秒预算，{f.filename} 后续切片未处理",
-                    }
-                )
-                stopped_early = True
-                break
-            user_prompt = (
-                f"来源文件：{f.filename}\n"
-                f"企业：{enterprise_id}\n\n===== 原文开始 =====\n{chunk}\n===== 原文结束 =====\n"
-                "请按要求抽取证据卡 JSON。"
-            )
+        ext = _ext(f.filename)
+        segments: list[tuple[str, str, int | None]] = []
+        if ext in SUPPORTED_TEXT:
             try:
-                data, meta = client.complete_json(
-                    A1_SYSTEM,
-                    user_prompt,
-                    effort=effort,
-                    max_completion_tokens=max_tokens,
-                )
-            except LLMError as exc:
-                if exc.code == "output_truncated":
-                    truncated += 1
-                # 单块失败不拖垮整次运行：记 flag 后继续下一块，已抽到的卡照常保留
+                raw = storage.get_bytes(f.object_key)
+                text = raw.decode("utf-8", errors="replace")
+            except (StorageError, UnicodeDecodeError):
+                flags.append({"code": "unreadable_file", "message": f"{f.filename}：读取或解码失败"})
+                continue
+            segments = [(f.filename, text, None)]
+        elif ext in SUPPORTED_PDF:
+            try:
+                raw = storage.get_bytes(f.object_key)
+            except StorageError:
+                flags.append({"code": "unreadable_file", "message": f"{f.filename}：读取失败"})
+                continue
+            pdf = pdftext.extract_text(raw)
+            if pdf.status == "needs_ocr":
+                # 扫描件不假装解析成功：明确报错，不生成任何证据卡
+                needs_ocr_files.append(f.filename)
                 flags.append(
                     {
-                        "code": exc.code or "chunk_failed",
-                        "message": f"{f.filename} 第 {idx + 1} 块：{exc}",
+                        "code": "needs_ocr",
+                        "message": f"{f.filename}：无文本层（{pdf.reason}），需 OCR 后才能抽取证据",
                     }
                 )
                 continue
-            metas.append(meta)
-            for item in (data or {}).get("cards", []) if isinstance(data, dict) else []:
-                quote = str(item.get("quote", "")).strip()
-                conclusion = str(item.get("conclusion", "")).strip()
-                quotes_total += 1
-                if not quote or not conclusion:
-                    flags.append({"code": "dropped_empty_field", "message": f"{f.filename}：缺 quote/conclusion"})
-                    continue
-                if not _quote_present(quote, text):
-                    dropped_quote += 1
+            if pdf.status != "ok":
+                flags.append(
+                    {
+                        "code": "pdf_unreadable",
+                        "message": f"{f.filename}：PDF 解析失败（{pdf.reason}）",
+                    }
+                )
+                continue
+            segments = [
+                (f"{f.filename}（第 {no} 页）", page_text, no)
+                for no, page_text in pdf.pages
+                if page_text.strip()
+            ]
+        else:
+            flags.append(
+                {
+                    "code": "unsupported_format",
+                    "message": f"{f.filename}：暂支持 txt/md/csv/pdf，音频与 Office 未接入",
+                }
+            )
+            continue
+
+        for seg_label, seg_text, page_no in segments:
+            for idx, chunk in enumerate(_chunks(seg_text)):
+                if time.monotonic() - started > budget:
                     flags.append(
                         {
-                            "code": "dropped_quote_not_found",
-                            "message": f"{f.filename}：模型给出的片段未在原文中逐字出现，已丢弃",
+                            "code": "chunk_budget_exceeded",
+                            "message": f"超过单次运行 {budget} 秒预算，{seg_label} 后续切片未处理",
+                        }
+                    )
+                    stopped_early = True
+                    break
+                user_prompt = (
+                    f"来源文件：{seg_label}\n"
+                    f"企业：{enterprise_id}\n\n===== 原文开始 =====\n{chunk}\n===== 原文结束 =====\n"
+                    "请按要求抽取证据卡 JSON。"
+                )
+                try:
+                    data, meta = client.complete_json(
+                        A1_SYSTEM,
+                        user_prompt,
+                        effort=effort,
+                        max_completion_tokens=max_tokens,
+                    )
+                except LLMError as exc:
+                    if exc.code == "output_truncated":
+                        truncated += 1
+                    # 单块失败不拖垮整次运行：记 flag 后继续下一块，已抽到的卡照常保留
+                    flags.append(
+                        {
+                            "code": exc.code or "chunk_failed",
+                            "message": f"{seg_label} 第 {idx + 1} 块：{exc}",
                         }
                     )
                     continue
-                quotes_matched += 1
-                auth = str(item.get("authorization_status") or "internal_only")
-                if auth not in {"unknown", "internal_only", "client_confidential", "client_approved", "public"}:
-                    auth = "internal_only"
-                card = EvidenceCard(
-                    code="",
-                    enterprise_id=enterprise_id,
-                    project_id=project_id,
-                    file_id=f.id,
-                    conclusion=conclusion,
-                    quote=quote,
-                    quote_locator=str(item.get("locator", ""))[:255],
-                    speaker=str(item.get("speaker", ""))[:120],
-                    source_type=str(item.get("source_type", ""))[:60],
-                    source_file=f.filename,
-                    authorization_status=auth,
-                    external_use="仅内部",
-                    confirmer=str(item.get("confirmer", ""))[:80],
-                    pending_item=str(item.get("pending_item", ""))[:500],
-                    collector=user.name or user.email,
-                    collected_at="",
-                    channel="文件上传",
-                    evidence_refs=[f.id],
-                    status="draft",
-                    created_by=user.id,
-                )
-                db.add(card)
-                created.append(card)
-                blocks.append(
-                    f"- 结论：{conclusion}\n  - 原文：{quote}\n  - 来源：{f.filename} {card.quote_locator}"
-                )
+                metas.append(meta)
+                for item in (data or {}).get("cards", []) if isinstance(data, dict) else []:
+                    quote = str(item.get("quote", "")).strip()
+                    conclusion = str(item.get("conclusion", "")).strip()
+                    quotes_total += 1
+                    if not quote or not conclusion:
+                        flags.append({"code": "dropped_empty_field", "message": f"{seg_label}：缺 quote/conclusion"})
+                        continue
+                    if not _quote_present(quote, seg_text):
+                        dropped_quote += 1
+                        flags.append(
+                            {
+                                "code": "dropped_quote_not_found",
+                                "message": f"{seg_label}：模型给出的片段未在原文中逐字出现，已丢弃",
+                            }
+                        )
+                        continue
+                    quotes_matched += 1
+                    auth = str(item.get("authorization_status") or "internal_only")
+                    if auth not in {"unknown", "internal_only", "client_confidential", "client_approved", "public"}:
+                        auth = "internal_only"
+                    locator = str(item.get("locator", "")).strip()[:255]
+                    if not locator and page_no:
+                        locator = f"第 {page_no} 页"
+                    card = EvidenceCard(
+                        code="",
+                        enterprise_id=enterprise_id,
+                        project_id=project_id,
+                        file_id=f.id,
+                        conclusion=conclusion,
+                        quote=quote,
+                        quote_locator=locator,
+                        speaker=str(item.get("speaker", ""))[:120],
+                        source_type=str(item.get("source_type", ""))[:60],
+                        source_file=f.filename,
+                        authorization_status=auth,
+                        external_use="仅内部",
+                        confirmer=str(item.get("confirmer", ""))[:80],
+                        pending_item=str(item.get("pending_item", ""))[:500],
+                        collector=user.name or user.email,
+                        collected_at="",
+                        channel="文件上传",
+                        evidence_refs=[f.id],
+                        status="draft",
+                        created_by=user.id,
+                    )
+                    db.add(card)
+                    created.append(card)
+                    blocks.append(
+                        f"- 结论：{conclusion}\n  - 原文：{quote}\n  - 来源：{f.filename} {card.quote_locator}"
+                    )
 
     if not created:
+        if needs_ocr_files and not metas:
+            raise ValueError("needs_ocr")
         if truncated:
             raise LLMError(
                 "output_truncated：全部切片输出被截断，未生成任何证据卡",

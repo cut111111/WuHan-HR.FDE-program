@@ -128,6 +128,10 @@ A1_SYSTEM = """你是企业访谈证据卡抽取器。只从给定原文中抽�
 2) conclusion 只能描述 quote 直接支持的内容，禁止推断、禁止补充原文没有的数字。
 3) 每条卡必须保留说话人、来源类型、待确认人。
 4) 抽不出可靠证据就返回空数组，不要编造。
+5) 只抽取受访者陈述或文件记载的事实；被具体语句标注为“推测/假设/访谈人判断/可能/也许”
+   的内容不是客户事实，不得生成证据卡（忽略该句即可，其余句子照常抽取）。
+   注意：文件整体注明“脱敏样本/结构样本/示例/虚构”只影响对外使用，不代表其中陈述都是推测，
+   仍应按原文逐句抽取；不要因为文件性质说明而把整份文件判为空。
 输出格式：{"cards":[{"conclusion":"","quote":"","locator":"","speaker":"","source_type":"","authorization_status":"internal_only","confirmer":"","pending_item":""}]}
 authorization_status 只能取 unknown / internal_only / client_confidential / client_approved / public。"""
 
@@ -165,6 +169,8 @@ def run_a1(
     file_ids: list[str],
     user: User,
     run_id: str | None = None,
+    effort: str | None = None,
+    max_completion_tokens: int | None = None,
 ) -> UnitResult:
     settings = get_settings()
     if not settings.llm_configured:
@@ -194,8 +200,8 @@ def run_a1(
     quotes_matched = 0
     dropped_quote = 0
     truncated = 0
-    effort = settings.effort_for("A1")
-    max_tokens = settings.max_completion_tokens_for("A1")
+    effort = effort or settings.effort_for("A1")
+    max_tokens = max_completion_tokens or settings.max_completion_tokens_for("A1")
 
     for f in files:
         if stopped_early:
@@ -365,6 +371,8 @@ def run_a3(
     input_refs: list[str],
     user: User,
     run_id: str | None = None,
+    effort: str | None = None,
+    max_completion_tokens: int | None = None,
 ) -> UnitResult:
     if not get_settings().llm_configured:
         raise RuntimeError("needs_configuration")
@@ -391,8 +399,8 @@ def run_a3(
     data, meta = client.complete_json(
         A3_SYSTEM,
         f"企业：{enterprise_id}\n可用证据卡如下：\n{payload}\n\n请生成需求摘要 JSON。",
-        effort=settings.effort_for("A3"),
-        max_completion_tokens=settings.max_completion_tokens_for("A3"),
+        effort=effort or settings.effort_for("A3"),
+        max_completion_tokens=max_completion_tokens or settings.max_completion_tokens_for("A3"),
     )
 
     valid_ids = {c.id for c in cards}
@@ -473,6 +481,8 @@ def run_a7(
     input_refs: list[str],
     user: User,
     run_id: str | None = None,
+    effort: str | None = None,
+    max_completion_tokens: int | None = None,
 ) -> UnitResult:
     if not get_settings().llm_configured:
         raise RuntimeError("needs_configuration")
@@ -505,8 +515,8 @@ def run_a7(
     data, meta = client.complete_json(
         A7_SYSTEM,
         f"证据卡：\n{ev_txt}\n\n能力台账：\n{cap_txt}\n\n请生成案例卡 JSON。",
-        effort=settings.effort_for("A7"),
-        max_completion_tokens=settings.max_completion_tokens_for("A7"),
+        effort=effort or settings.effort_for("A7"),
+        max_completion_tokens=max_completion_tokens or settings.max_completion_tokens_for("A7"),
     )
 
     valid_ids = {c.id for c in cards}

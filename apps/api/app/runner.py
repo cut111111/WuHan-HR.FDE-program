@@ -58,7 +58,8 @@ def execute_run(db: Session, run: AgentRun, storage: ObjectStorage) -> AgentRun:
         return run
 
     # 参数落库，便于事后审计每次运行实际用了什么档位与上限
-    run.reasoning_effort = settings.effort_for(run.unit)
+    # 允许单次运行显式覆盖档位（校准用）；未覆盖时按单元配置
+    run.reasoning_effort = run.reasoning_effort or settings.effort_for(run.unit)
     run.max_completion_tokens = settings.max_completion_tokens_for(run.unit)
 
     if not settings.llm_configured:
@@ -93,11 +94,20 @@ def execute_run(db: Session, run: AgentRun, storage: ObjectStorage) -> AgentRun:
         run_id=run.id,
     )
     if run.unit == "A1":
-        call = lambda: run_a1(db, storage, file_ids=run.input_refs or [], **kwargs)  # noqa: E731
+        call = lambda: run_a1(  # noqa: E731
+            db, storage, file_ids=run.input_refs or [],
+            effort=run.reasoning_effort, max_completion_tokens=run.max_completion_tokens, **kwargs
+        )
     elif run.unit == "A3":
-        call = lambda: run_a3(db, storage, input_refs=run.input_refs or [], **kwargs)  # noqa: E731
+        call = lambda: run_a3(  # noqa: E731
+            db, storage, input_refs=run.input_refs or [],
+            effort=run.reasoning_effort, max_completion_tokens=run.max_completion_tokens, **kwargs
+        )
     elif run.unit == "A7":
-        call = lambda: run_a7(db, storage, input_refs=run.input_refs or [], **kwargs)  # noqa: E731
+        call = lambda: run_a7(  # noqa: E731
+            db, storage, input_refs=run.input_refs or [],
+            effort=run.reasoning_effort, max_completion_tokens=run.max_completion_tokens, **kwargs
+        )
     else:
         _finish(db, run, "failed", error=f"unknown_unit:{run.unit}")
         return run

@@ -56,6 +56,7 @@ def create_run(
         gate=payload.gate,
         status="queued",
         idempotency_key=key,
+        reasoning_effort=payload.reasoning_effort or "",
         created_by=user.id,
     )
     db.add(run)

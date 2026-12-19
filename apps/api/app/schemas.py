@@ -419,6 +419,8 @@ class AgentRunCreate(BaseModel):
     semantic_version: str = "v0.1"
     gate: Literal["draft_only", "client_export_candidate"] = "draft_only"
     idempotency_key: str = Field(default="", max_length=80)
+    # 可选：单次运行覆盖该单元的 reasoning_effort（只用于校准对比，默认按单元配置）
+    reasoning_effort: Literal["low", "medium", "high"] | None = None
 
 
 class AgentRunOut(ORMModel):

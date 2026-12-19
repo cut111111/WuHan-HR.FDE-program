@@ -217,6 +217,17 @@ export interface EvaluationSummary {
   note: string;
 }
 
+export interface IntakeItem {
+  id: string;
+  enterprise_id: string;
+  item_key: string;
+  status: "missing" | "provided" | string;
+  desensitized: boolean;
+  authorization_scope: "none" | "internal" | "client" | string;
+  confirmed_by: string;
+  note: string;
+}
+
 export interface RankingWeights {
   id?: string;
   enterprise_id?: string;

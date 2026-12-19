@@ -24,6 +24,7 @@ from .routers import (
     health,
     papers,
     ranking,
+    intake,
     runs,
     users,
 )
@@ -94,6 +95,7 @@ app.include_router(runs.router)
 app.include_router(artifacts.router)
 app.include_router(evaluations.router)
 app.include_router(ranking.router)
+app.include_router(intake.router)
 
 app.include_router(
     papers.build_paper_router(

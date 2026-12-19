@@ -15,10 +15,12 @@ import { Shell } from "./App";
 import { AuthBadge, AuthSelect, StatusBadge, statusText } from "./ui";
 import { CapabilityPanel, CasePanel, EvidencePanel, WorksheetPanel } from "./paperConfigs";
 import { PipelinePanel } from "./PipelinePanel";
+import { IntakePanel } from "./IntakePanel";
 
 const TABS = [
   "概览",
   "文件",
+  "资料接入",
   "证据卡",
   "工件与摘要",
   "单元流水线",
@@ -88,7 +90,7 @@ export function EnterpriseDetail() {
     setError(reasonText(err instanceof ApiError ? err.detail : err));
   }
 
-  async function upload(file: File) {
+  async function upload(file: File, intakeKey?: string) {
     if (!detail) return;
     setBusy(true);
     setError("");
@@ -97,6 +99,7 @@ export function EnterpriseDetail() {
       const form = new FormData();
       form.append("enterprise_id", detail.enterprise.id);
       form.append("upload", file);
+      if (intakeKey) form.append("intake_item_key", intakeKey);
       const res = await api.upload<FileItem>("/files", form);
       setNotice(
         res.parse_status === "unsupported"
@@ -347,7 +350,9 @@ export function EnterpriseDetail() {
                 e.target.value = "";
               }}
             />
-            <span className="muted small">支持 txt / md / csv；PDF 与音频本阶段返回 unsupported</span>
+            <span className="muted small">
+              支持 txt / md / csv；PDF 与音频本阶段返回 unsupported。真实客户资料请先到「资料接入」登记脱敏与授权
+            </span>
           </div>
           {detail.files.length === 0 ? (
             <div className="empty">还没有文件。上传一份脱敏访谈记录开始。</div>
@@ -395,6 +400,8 @@ export function EnterpriseDetail() {
           )}
         </section>
       )}
+
+      {tab === "资料接入" && <IntakePanel enterpriseId={ent.id} onUploaded={load} />}
 
       {tab === "证据卡" && (
         <EvidencePanel enterpriseId={ent.id} files={detail.files} onChanged={load} canReview={canReview} />

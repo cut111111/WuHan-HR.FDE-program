@@ -488,6 +488,26 @@ class RankingWeightsOut(ORMModel):
     created_at: datetime
 
 
+class IntakeItemIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["missing", "provided"] = "missing"
+    desensitized: bool = False
+    authorization_scope: Literal["none", "internal", "client"] = "none"
+    confirmed_by: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=500)
+
+
+class IntakeItemOut(ORMModel):
+    id: str
+    enterprise_id: str
+    item_key: str
+    status: str
+    desensitized: bool
+    authorization_scope: str
+    confirmed_by: str
+    note: str
+
+
 class EvaluationRow(BaseModel):
     unit: str
     model: str

@@ -13,7 +13,7 @@ from .. import audit
 from ..config import get_settings
 from ..db import get_db
 from ..deps import any_user, write_user
-from ..models import Enterprise, FileObject, Project, User, utcnow
+from ..models import Enterprise, FileObject, IntakeItem, Project, User, utcnow
 from ..schemas import FileOut
 from ..storage import ObjectStorage, StorageError, get_storage
 
@@ -21,6 +21,29 @@ router = APIRouter(tags=["files"])
 
 TEXT_EXT = {"txt", "md", "markdown", "csv"}
 UNSUPPORTED_EXT = {"pdf", "doc", "docx", "wav", "mp3", "m4a", "mp4", "amr", "flac"}
+
+
+def _intake_item(db: Session, enterprise_id: str, item_key: str) -> IntakeItem | None:
+    """取清单项；首次使用（清单尚未初始化）时先按模板补齐五项。"""
+    from .intake import ensure_items
+
+    item = db.scalar(
+        select(IntakeItem).where(
+            IntakeItem.enterprise_id == enterprise_id,
+            IntakeItem.item_key == item_key,
+            IntakeItem.deleted_at.is_(None),
+        )
+    )
+    if item is None:
+        ensure_items(db, enterprise_id)
+        item = db.scalar(
+            select(IntakeItem).where(
+                IntakeItem.enterprise_id == enterprise_id,
+                IntakeItem.item_key == item_key,
+                IntakeItem.deleted_at.is_(None),
+            )
+        )
+    return item
 
 
 @router.get("/files", response_model=list[FileOut])
@@ -43,6 +66,7 @@ async def upload_file(
     enterprise_id: str = Form(...),
     project_id: str | None = Form(default=None),
     upload: UploadFile = File(...),
+    intake_item_key: str | None = Form(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(write_user),
     storage: ObjectStorage = Depends(get_storage),
@@ -54,6 +78,16 @@ async def upload_file(
         proj = db.get(Project, project_id)
         if proj is None or proj.deleted_at is not None:
             raise HTTPException(status_code=404, detail="项目不存在")
+
+    # 真实样本接入门禁：未脱敏或未授权的清单项禁止上传运行
+    if intake_item_key:
+        item = _intake_item(db, enterprise_id, intake_item_key)
+        if item is None:
+            raise HTTPException(status_code=422, detail="未登记该接入清单项，请先在企业详情登记脱敏与授权")
+        if not item.desensitized:
+            raise HTTPException(status_code=422, detail="未脱敏资料禁止上传：请先完成脱敏确认并登记确认人")
+        if item.authorization_scope not in {"internal", "client"}:
+            raise HTTPException(status_code=422, detail="未授权资料禁止上传：请先登记授权范围与确认人")
 
     settings = get_settings()
     data = await upload.read()

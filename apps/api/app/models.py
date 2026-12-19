@@ -382,3 +382,24 @@ class ExportRecord(Base):
     actor_id: Mapped[str | None] = mapped_column(String(32), default=None)
     actor_role: Mapped[str] = mapped_column(String(20), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class IntakeItem(TimestampMixin, Base):
+    """真实样本接入清单：逐项登记是否已提供、是否脱敏、授权范围与确认人。
+
+    未脱敏或未授权的项目禁止上传与运行，上传接口按 item_key 校验。
+    """
+
+    __tablename__ = "intake_items"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    enterprise_id: Mapped[str] = mapped_column(ForeignKey("enterprises.id"), index=True)
+    item_key: Mapped[str] = mapped_column(String(40), index=True)
+    # missing | provided
+    status: Mapped[str] = mapped_column(String(20), default="missing")
+    # 是否完成脱敏确认；未脱敏禁止上传
+    desensitized: Mapped[bool] = mapped_column(Boolean, default=False)
+    # none | internal | client
+    authorization_scope: Mapped[str] = mapped_column(String(20), default="none")
+    confirmed_by: Mapped[str] = mapped_column(String(80), default="")
+    note: Mapped[str] = mapped_column(Text, default="")

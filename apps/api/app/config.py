@@ -101,6 +101,8 @@ class Settings(BaseSettings):
 
     # ---- 上传 ----
     max_upload_bytes: int = Field(default=20 * 1024 * 1024, alias="MAX_UPLOAD_BYTES")
+    # PDF 单文件页数上限：超过不解析，提示拆分后上传（0 表示不限制）
+    max_pdf_pages: int = Field(default=50, alias="MAX_PDF_PAGES")
 
     @property
     def sqlalchemy_url(self) -> URL | str:

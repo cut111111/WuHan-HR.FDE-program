@@ -104,7 +104,7 @@ async def upload_file(
     if ext in TEXT_EXT:
         parse_status = "text"
     elif ext == "pdf":
-        parse_status = pdftext.quick_status(data)
+        parse_status = pdftext.quick_status(data, max_pages=get_settings().max_pdf_pages)
     elif ext in UNSUPPORTED_EXT:
         parse_status = "unsupported"
     else:

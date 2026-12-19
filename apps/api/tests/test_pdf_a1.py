@@ -63,11 +63,52 @@ def test_pdf_without_text_layer_reports_needs_ocr():
     assert "扫描件" in result.reason
 
 
+def _encrypted_pdf() -> bytes:
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    reader = PdfReader(io.BytesIO(make_pdf(["Secret terms are not public."])))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.encrypt("pw-123")
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_pdf_over_page_limit_reports_split_hint():
+    pdf = make_pdf(["page one text", "page two text", "page three text"])
+    result = pdftext.extract_text(pdf, max_pages=2)
+    assert result.status == "error"
+    assert result.code == "too_many_pages"
+    assert result.page_count == 3
+    assert "超过单文件上限 2 页" in result.reason
+    assert "拆分" in result.reason
+    assert pdftext.quick_status(pdf, max_pages=2) == "too_many_pages"
+
+
+def test_pdf_encrypted_and_corrupt_reason_is_explicit():
+    enc = pdftext.extract_text(_encrypted_pdf())
+    assert enc.status == "error"
+    assert enc.code == "encrypted"
+    assert "解密" in enc.reason
+    assert pdftext.quick_status(_encrypted_pdf()) == "encrypted"
+
+    bad = pdftext.extract_text(b"%PDF-1.4 broken")
+    assert bad.status == "error"
+    assert bad.code == "corrupt"
+    assert "损坏" in bad.reason
+    assert pdftext.quick_status(b"%PDF-1.4 broken") == "corrupt"
+
+
 class _FakeSettings:
     llm_configured = True
     llm_model = "MiniMax-M3.1-Flash"
     llm_price_label = "测试价"
     llm_run_budget_seconds = 60
+    max_pdf_pages = 50
 
     def effort_for(self, unit: str) -> str:
         return "medium"
@@ -180,4 +221,32 @@ def test_a1_pdf_without_text_layer_raises_needs_ocr(pdf_env):
             file_ids=[f.id],
             user=pdf_env["user"],
         )
-    assert str(exc.value) == "needs_ocr"
+    assert str(exc.value).startswith("needs_ocr")
+    assert "OCR" in str(exc.value)
+
+
+def test_a1_pdf_over_limit_reports_reason(pdf_env):
+    import app.config as cfg
+
+    pdf = make_pdf(["a text", "b text", "c text"])
+    f = _file(pdf_env["db"], pdf_env["ent"], pdf_env["proj"], pdf_env["user"], "big.pdf")
+
+    class _S(_FakeSettings):
+        max_pdf_pages = 2
+
+    pdf_env["orig_get_settings"] = units.get_settings
+    units.get_settings = lambda: _S()
+    try:
+        with pytest.raises(ValueError) as exc:
+            units.run_a1(
+                pdf_env["db"],
+                storage=_FakeStorage(pdf),
+                enterprise_id=pdf_env["ent"].id,
+                project_id=pdf_env["proj"].id,
+                file_ids=[f.id],
+                user=pdf_env["user"],
+            )
+    finally:
+        units.get_settings = pdf_env["orig_get_settings"]
+    assert str(exc.value).startswith("pdf_unreadable")
+    assert "超过单文件上限 2 页" in str(exc.value)

@@ -141,12 +141,15 @@ def execute_run(db: Session, run: AgentRun, storage: ObjectStorage) -> AgentRun:
         except ValueError as exc:
             db.rollback()
             run = db.get(AgentRun, run.id)
+            # ValueError 文案形如「code：可读原因」；把原因透给用户，不要只给泛化提示
+            raw = str(exc)
+            code, _, detail = raw.partition("：")
             _finish(
                 db,
                 run,
                 "failed",
-                error=f"input_invalid:{exc}",
-                flags=[{"code": str(exc), "message": "输入或产出不满足单元要求，未生成草稿"}],
+                error=f"input_invalid:{raw}",
+                flags=[{"code": code or raw, "message": detail or "输入或产出不满足单元要求，未生成草稿"}],
             )
             return run
         except Exception as exc:  # noqa: BLE001 - 失败必须落库

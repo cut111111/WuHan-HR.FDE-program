@@ -211,6 +211,7 @@ def run_a1(
     dropped_quote = 0
     truncated = 0
     needs_ocr_files: list[str] = []
+    unreadable_files: list[str] = []
     effort = effort or settings.effort_for("A1")
     max_tokens = max_completion_tokens or settings.max_completion_tokens_for("A1")
 
@@ -233,7 +234,7 @@ def run_a1(
             except StorageError:
                 flags.append({"code": "unreadable_file", "message": f"{f.filename}：读取失败"})
                 continue
-            pdf = pdftext.extract_text(raw)
+            pdf = pdftext.extract_text(raw, max_pages=get_settings().max_pdf_pages)
             if pdf.status == "needs_ocr":
                 # 扫描件不假装解析成功：明确报错，不生成任何证据卡
                 needs_ocr_files.append(f.filename)
@@ -245,12 +246,9 @@ def run_a1(
                 )
                 continue
             if pdf.status != "ok":
-                flags.append(
-                    {
-                        "code": "pdf_unreadable",
-                        "message": f"{f.filename}：PDF 解析失败（{pdf.reason}）",
-                    }
-                )
+                code = pdf.code or "corrupt"
+                unreadable_files.append(f"{f.filename}：{pdf.reason}")
+                flags.append({"code": f"pdf_{code}", "message": f"{f.filename}：{pdf.reason}"})
                 continue
             segments = [
                 (f"{f.filename}（第 {no} 页）", page_text, no)
@@ -354,7 +352,9 @@ def run_a1(
 
     if not created:
         if needs_ocr_files and not metas:
-            raise ValueError("needs_ocr")
+            raise ValueError("needs_ocr：文件无文本层（疑似扫描件），需 OCR 后才能抽取证据")
+        if unreadable_files and not metas:
+            raise ValueError("pdf_unreadable：" + "；".join(unreadable_files))
         if truncated:
             raise LLMError(
                 "output_truncated：全部切片输出被截断，未生成任何证据卡",

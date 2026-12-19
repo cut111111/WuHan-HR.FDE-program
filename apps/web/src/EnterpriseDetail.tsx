@@ -101,11 +101,17 @@ export function EnterpriseDetail() {
       form.append("upload", file);
       if (intakeKey) form.append("intake_item_key", intakeKey);
       const res = await api.upload<FileItem>("/files", form);
+      const pdfWarn: Record<string, string> = {
+        needs_ocr: "未检测到文本层（疑似扫描件），需 OCR 后才能抽取证据",
+        too_many_pages: "页数超过上限，请拆分后分批上传",
+        encrypted: "文件已加密，请先解密再上传",
+        corrupt: "文件无法解析，可能已损坏（或格式异常）",
+      };
       setNotice(
-        res.parse_status === "unsupported"
-          ? `已上传，但 ${res.filename} 的格式本阶段不支持解析（音频/Office 明确返回 unsupported）`
-          : res.parse_status === "needs_ocr"
-            ? `已上传 ${res.filename}，但未检测到文本层（疑似扫描件），需 OCR 后才能抽取证据`
+        pdfWarn[res.parse_status]
+          ? `已上传 ${res.filename}，但${pdfWarn[res.parse_status]}`
+          : res.parse_status === "unsupported"
+            ? `已上传，但 ${res.filename} 的格式本阶段不支持解析（音频/Office 明确返回 unsupported）`
             : `已上传 ${res.filename}（SHA256 ${res.sha256.slice(0, 12)}…）`
       );
       await load();
@@ -387,7 +393,13 @@ export function EnterpriseDetail() {
                             ? "可解析（PDF）"
                             : f.parse_status === "needs_ocr"
                               ? "需 OCR"
-                              : "未接通"}
+                              : f.parse_status === "too_many_pages"
+                                ? "页数超限"
+                                : f.parse_status === "encrypted"
+                                  ? "已加密"
+                                  : f.parse_status === "corrupt"
+                                    ? "文件损坏"
+                                    : "未接通"}
                       </span>
                     </td>
                     <td>

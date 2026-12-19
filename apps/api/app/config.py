@@ -55,13 +55,26 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="", alias="LLM_MODEL")
     llm_timeout_seconds: int = Field(default=120, alias="LLM_TIMEOUT_SECONDS")
     # 推理强度按单元配置，显式随请求发送（不依赖供应商默认值）
-    llm_effort_a1: str = Field(default="low", alias="LLM_EFFORT_A1")
+    # A1 默认档位经校准由 low 升为 medium（v0.3 证据：medium 多出“缺证据”事实卡，成本差约 1 分钱/次）
+    llm_effort_a1: str = Field(default="medium", alias="LLM_EFFORT_A1")
+    llm_effort_a2: str = Field(default="medium", alias="LLM_EFFORT_A2")
     llm_effort_a3: str = Field(default="medium", alias="LLM_EFFORT_A3")
+    llm_effort_a4: str = Field(default="medium", alias="LLM_EFFORT_A4")
+    llm_effort_a5: str = Field(default="medium", alias="LLM_EFFORT_A5")
+    llm_effort_a6: str = Field(default="medium", alias="LLM_EFFORT_A6")
     llm_effort_a7: str = Field(default="medium", alias="LLM_EFFORT_A7")
+    llm_effort_a8: str = Field(default="medium", alias="LLM_EFFORT_A8")
     # 输出上限（max_completion_tokens），按单元配置
     llm_max_completion_tokens_a1: int = Field(default=8000, alias="LLM_MAX_COMPLETION_TOKENS_A1")
+    llm_max_completion_tokens_a2: int = Field(default=9000, alias="LLM_MAX_COMPLETION_TOKENS_A2")
     llm_max_completion_tokens_a3: int = Field(default=12000, alias="LLM_MAX_COMPLETION_TOKENS_A3")
+    llm_max_completion_tokens_a4: int = Field(default=12000, alias="LLM_MAX_COMPLETION_TOKENS_A4")
+    llm_max_completion_tokens_a5: int = Field(default=10000, alias="LLM_MAX_COMPLETION_TOKENS_A5")
+    llm_max_completion_tokens_a6: int = Field(default=16000, alias="LLM_MAX_COMPLETION_TOKENS_A6")
     llm_max_completion_tokens_a7: int = Field(default=12000, alias="LLM_MAX_COMPLETION_TOKENS_A7")
+    llm_max_completion_tokens_a8: int = Field(default=8000, alias="LLM_MAX_COMPLETION_TOKENS_A8")
+    # 累计真实脱敏运行达到该次数后，提示可评估 MiniMax-M4（只提示，不自动切换）
+    m4_eval_min_runs: int = Field(default=20, alias="M4_EVAL_MIN_RUNS")
     # 输出被截断时自动放大上限重试一次（上限翻倍，但不超过 24000）
     llm_truncation_bump_cap: int = Field(default=24000, alias="LLM_TRUNCATION_BUMP_CAP")
     # JSON 解析失败的最大重试次数（不含首次）
@@ -113,15 +126,25 @@ class Settings(BaseSettings):
         """按单元取推理强度；始终显式发送，不依赖供应商默认值（默认 max）。"""
         return {
             "A1": self.llm_effort_a1,
+            "A2": self.llm_effort_a2,
             "A3": self.llm_effort_a3,
+            "A4": self.llm_effort_a4,
+            "A5": self.llm_effort_a5,
+            "A6": self.llm_effort_a6,
             "A7": self.llm_effort_a7,
+            "A8": self.llm_effort_a8,
         }.get(unit, "medium") or "medium"
 
     def max_completion_tokens_for(self, unit: str) -> int:
         return {
             "A1": self.llm_max_completion_tokens_a1,
+            "A2": self.llm_max_completion_tokens_a2,
             "A3": self.llm_max_completion_tokens_a3,
+            "A4": self.llm_max_completion_tokens_a4,
+            "A5": self.llm_max_completion_tokens_a5,
+            "A6": self.llm_max_completion_tokens_a6,
             "A7": self.llm_max_completion_tokens_a7,
+            "A8": self.llm_max_completion_tokens_a8,
         }.get(unit, 8000) or 8000
 
     @property

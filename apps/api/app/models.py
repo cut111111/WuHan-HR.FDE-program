@@ -263,6 +263,8 @@ class AgentRun(Base):
     dropped_quote_count: Mapped[int] = mapped_column(Integer, default=0)
     pending_evidence_count: Mapped[int] = mapped_column(Integer, default=0)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 人工抽样结论（只由人工填写；模型不得写入）
+    manual_review_note: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str | None] = mapped_column(String(32), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -339,6 +341,21 @@ class LoginAttempt(Base):
     success: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     reason: Mapped[str] = mapped_column(String(60), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class RankingWeightVersion(Base):
+    """A5 排序权重版本：权重可人工调整，每次调整留一个版本，历史可追溯。"""
+
+    __tablename__ = "ranking_weight_versions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    enterprise_id: Mapped[str] = mapped_column(ForeignKey("enterprises.id"), index=True)
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id"), default=None)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    weights: Mapped[dict] = mapped_column(JSON, default=dict)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str | None] = mapped_column(String(32), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ExportRecord(Base):

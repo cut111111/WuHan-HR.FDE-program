@@ -12,7 +12,7 @@ Status = Literal["draft", "in_review", "approved", "rejected"]
 AuthorizationStatus = Literal[
     "unknown", "internal_only", "client_confidential", "client_approved", "public"
 ]
-Unit = Literal["A1", "A3", "A7"]
+Unit = Literal["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"]
 
 
 class ORMModel(BaseModel):
@@ -451,16 +451,73 @@ class AgentRunOut(ORMModel):
     dropped_quote_count: int = 0
     pending_evidence_count: int = 0
     retry_count: int = 0
+    manual_review_note: str = ""
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+
+
+class RunReviewIn(BaseModel):
+    """人工抽样结论：只由人写，模型不得写入。"""
+
+    model_config = ConfigDict(extra="forbid")
+    note: str = Field(min_length=1, max_length=500)
+
+
+class RankingWeightsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enterprise_id: str
+    project_id: str | None = None
+    weights: dict[str, float]
+    note: str = Field(default="", max_length=200)
+
+
+class RankingWeightsOut(ORMModel):
+    id: str
+    enterprise_id: str
+    project_id: str | None
+    version: int
+    weights: dict[str, Any]
+    note: str
+    created_by: str | None
+    created_at: datetime
+
+
+class EvaluationRow(BaseModel):
+    unit: str
+    model: str
+    reasoning_effort: str
+    semantic_version: str
+    runs: int
+    succeeded: int
+    success_rate: float
+    avg_quote_hit_rate: float | None
+    dropped_total: int
+    pending_total: int
+    avg_duration_ms: int
+    input_tokens: int | None
+    cached_tokens: int | None
+    output_tokens: int | None
+    estimated_cost_cny: float | None
+    manual_reviews: int
+    manual_notes: list[str]
+
+
+class EvaluationSummary(BaseModel):
+    rows: list[EvaluationRow]
+    total_runs: int
+    succeeded_runs: int
+    m4_eval_min_runs: int
+    m4_hint: bool
+    price_label: str
+    note: str
 
 
 class ArtifactCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enterprise_id: str
     project_id: str | None = None
-    kind: Literal["manual", "A1_evidence", "A3_summary", "A7_case"] = "manual"
+    kind: Literal["manual", "A1_evidence", "A2_outline", "A3_summary", "A4_scenarios", "A5_ranking", "A6_package", "A7_case", "A8_leads"] = "manual"
     title: str = Field(min_length=1, max_length=200)
     content_md: str
     evidence_refs: list[str] = Field(default_factory=list)

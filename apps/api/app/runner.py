@@ -16,7 +16,7 @@ from .config import get_settings
 from .llm import LLMError
 from .models import AgentRun, User
 from .storage import ObjectStorage
-from .units import run_a1, run_a3, run_a7
+from .units import run_a1, run_a2, run_a3, run_a4, run_a5, run_a6, run_a7, run_a8
 
 
 class _SystemUser:
@@ -60,7 +60,7 @@ def execute_run(db: Session, run: AgentRun, storage: ObjectStorage) -> AgentRun:
     # 参数落库，便于事后审计每次运行实际用了什么档位与上限
     # 允许单次运行显式覆盖档位（校准用）；未覆盖时按单元配置
     run.reasoning_effort = run.reasoning_effort or settings.effort_for(run.unit)
-    run.max_completion_tokens = settings.max_completion_tokens_for(run.unit)
+    run.max_completion_tokens = run.max_completion_tokens or settings.max_completion_tokens_for(run.unit)
 
     if not settings.llm_configured:
         run.model = ""
@@ -93,24 +93,30 @@ def execute_run(db: Session, run: AgentRun, storage: ObjectStorage) -> AgentRun:
         user=actor,  # type: ignore[arg-type]
         run_id=run.id,
     )
-    if run.unit == "A1":
-        call = lambda: run_a1(  # noqa: E731
-            db, storage, file_ids=run.input_refs or [],
-            effort=run.reasoning_effort, max_completion_tokens=run.max_completion_tokens, **kwargs
-        )
-    elif run.unit == "A3":
-        call = lambda: run_a3(  # noqa: E731
-            db, storage, input_refs=run.input_refs or [],
-            effort=run.reasoning_effort, max_completion_tokens=run.max_completion_tokens, **kwargs
-        )
-    elif run.unit == "A7":
-        call = lambda: run_a7(  # noqa: E731
-            db, storage, input_refs=run.input_refs or [],
-            effort=run.reasoning_effort, max_completion_tokens=run.max_completion_tokens, **kwargs
-        )
-    else:
+    handlers = {
+        "A1": run_a1,
+        "A2": run_a2,
+        "A3": run_a3,
+        "A4": run_a4,
+        "A5": run_a5,
+        "A6": run_a6,
+        "A7": run_a7,
+        "A8": run_a8,
+    }
+    handler = handlers.get(run.unit)
+    if handler is None:
         _finish(db, run, "failed", error=f"unknown_unit:{run.unit}")
         return run
+
+    extra = dict(
+        effort=run.reasoning_effort,
+        max_completion_tokens=run.max_completion_tokens,
+        **kwargs,
+    )
+    if run.unit == "A1":
+        call = lambda: run_a1(db, storage, file_ids=run.input_refs or [], **extra)  # noqa: E731
+    else:
+        call = lambda: handler(db, storage, input_refs=run.input_refs or [], **extra)  # noqa: E731
 
     attempts = max(0, settings.llm_max_retries) + 1
     for attempt in range(1, attempts + 1):

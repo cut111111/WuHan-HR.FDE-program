@@ -5,17 +5,51 @@
 
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import pii
-from .models import Artifact, ArtifactVersion, CaseCard, EvidenceCard
+from .models import Artifact, ArtifactVersion, CapabilityItem, CaseCard, EvidenceCard
 
 CLIENT_ALLOWED_AUTH = {"client_approved", "public"}
 
 
 def _reason(code: str, message: str) -> dict:
     return {"code": code, "message": message}
+
+
+def _forbidden_phrases(db: Session) -> list[str]:
+    out: list[str] = []
+    for cap in db.scalars(select(CapabilityItem).where(CapabilityItem.deleted_at.is_(None))):
+        out.extend([str(p).strip() for p in (cap.forbidden_phrases or []) if str(p).strip()])
+    return out
+
+
+STALE_KEYS = (
+    ("source_scenario_artifact", "source_scenario_version"),
+    ("source_ranking_artifact", "source_ranking_version"),
+    ("source_summary_artifact", "source_summary_version"),
+)
+
+
+def _stale_sources(db: Session, version: ArtifactVersion) -> list[str]:
+    """下游工件引用的上游版本落后于上游当前版本时，返回陈旧的上游工件标识。"""
+    body = version.content_json or {}
+    stale: list[str] = []
+    for id_key, ver_key in STALE_KEYS:
+        source_id = body.get(id_key)
+        used_version = body.get(ver_key)
+        if not source_id or used_version is None:
+            continue
+        source = db.get(Artifact, source_id)
+        if source is None or source.deleted_at is not None:
+            stale.append(f"{id_key}:missing")
+            continue
+        if int(used_version) != int(source.current_version):
+            stale.append(f"{id_key}:v{used_version}->v{source.current_version}")
+    return stale
 
 
 def resolve_evidence(db: Session, refs: list[str], enterprise_id: str) -> tuple[list[EvidenceCard], list[str]]:
@@ -51,7 +85,47 @@ def check_export(
         reasons.append(_reason("not_approved", "工件尚未人工确认（approved），不可导出"))
 
     refs = list(version.evidence_refs or [])
-    if not refs:
+    is_a8 = artifact.kind == "A8_leads"
+
+    if is_a8:
+        # A8 以能力台账 + 已授权案例为基，不引入证据卡，用 basis 替代 no_evidence 校验
+        basis = (version.content_json or {}).get("basis") or {}
+        cap_ids = [str(x) for x in (basis.get("capability_ids") or []) if str(x).strip()]
+        case_ids = [str(x) for x in (basis.get("case_card_ids") or []) if str(x).strip()]
+        if not cap_ids:
+            reasons.append(_reason("no_basis", "线索匹配缺少能力台账依据（basis.capability_ids），不可导出"))
+        else:
+            known = {
+                (c.code or c.id)
+                for c in db.scalars(select(CapabilityItem).where(CapabilityItem.deleted_at.is_(None)))
+            }
+            unknown = [x for x in cap_ids if x not in known]
+            if unknown:
+                reasons.append(
+                    _reason("capability_missing", f"引用的能力台账不存在：{', '.join(unknown[:5])}")
+                )
+        for lead in (version.content_json or {}).get("leads", []) or []:
+            if "人工跟进" not in str(lead.get("next_action", "")):
+                reasons.append(
+                    _reason("auto_outreach_blocked", "线索匹配出现自动触达动作，已拦截（只允许人工跟进）")
+                )
+                break
+        if audience == "client" and case_ids:
+            approved_cases = {
+                (c.code or c.id)
+                for c in db.scalars(
+                    select(CaseCard).where(
+                        CaseCard.deleted_at.is_(None),
+                        CaseCard.authorization_status.in_(CLIENT_ALLOWED_AUTH),
+                    )
+                )
+            }
+            blocked = [x for x in case_ids if x not in approved_cases]
+            if blocked:
+                reasons.append(
+                    _reason("unauthorized_case", f"未授权案例不得进入客户版：{', '.join(blocked[:5])}")
+                )
+    elif not refs:
         reasons.append(_reason("no_evidence", "结论缺少 evidence_refs，无证据不生成"))
 
     cards, missing = resolve_evidence(db, refs, artifact.enterprise_id)
@@ -111,6 +185,41 @@ def check_export(
                             "效果数字缺少基线或来源（" + "、".join(missing_numbers) + "），不得进入客户版",
                         )
                     )
+
+    # 禁用语：能力台账里明确不许说的话，出现即硬拦（内部版、客户版都拦）
+    text_all = (version.content_md or "") + "\n" + json.dumps(version.content_json or {}, ensure_ascii=False)
+    hits = [p for p in _forbidden_phrases(db) if p in text_all]
+    if hits:
+        reasons.append(_reason("forbidden_phrase", "命中能力台账禁用语，禁止导出：" + "、".join(hits[:5])))
+
+    # 上游版本陈旧：下游引用的上游工件已有更新版本，客户版直接拦截（授权撤销无豁免）
+    stale = _stale_sources(db, version)
+    if stale and audience == "client":
+        reasons.append(
+            _reason(
+                "stale_upstream",
+                "下游引用的上游工件已有新版本，请重跑后再导出客户版：" + "、".join(stale[:5]),
+            )
+        )
+
+    # A6 方案包：客户版必须逐条复核案例授权，授权被撤销即拦截，不给任何豁免
+    if audience == "client" and artifact.kind == "A6_package":
+        refs = [str(x) for x in ((version.content_json or {}).get("case_refs") or [])]
+        if refs:
+            ok_cases = {
+                (c.code or c.id)
+                for c in db.scalars(
+                    select(CaseCard).where(
+                        CaseCard.deleted_at.is_(None),
+                        CaseCard.authorization_status.in_(CLIENT_ALLOWED_AUTH),
+                    )
+                )
+            }
+            revoked = [r for r in refs if r not in ok_cases]
+            if revoked:
+                reasons.append(
+                    _reason("unauthorized_case", f"案例授权已撤销或不足，不得进入客户版：{', '.join(revoked[:5])}")
+                )
 
     findings = pii.scan(version.content_md or "")
     if findings:

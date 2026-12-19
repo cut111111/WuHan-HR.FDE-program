@@ -15,7 +15,18 @@ from sqlalchemy import select
 from .config import get_settings
 from .db import SessionLocal
 from .models import CaseCard, CapabilityItem, EnterpriseWorksheet, EvidenceCard, User
-from .routers import artifacts, auth, enterprises, files, health, papers, runs, users
+from .routers import (
+    artifacts,
+    auth,
+    enterprises,
+    evaluations,
+    files,
+    health,
+    papers,
+    ranking,
+    runs,
+    users,
+)
 from .schemas import (
     CapabilityCreate,
     CapabilityOut,
@@ -81,6 +92,8 @@ app.include_router(enterprises.router)
 app.include_router(files.router)
 app.include_router(runs.router)
 app.include_router(artifacts.router)
+app.include_router(evaluations.router)
+app.include_router(ranking.router)
 
 app.include_router(
     papers.build_paper_router(
